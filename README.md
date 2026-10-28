@@ -1,4 +1,10 @@
-# WeLockInStudy
+# WeLock — study rooms
+
+Browser-based video study rooms with a shared focus timer, built with Next.js, WebRTC and PeerJS.
+
+This is the **WeLock study-room project**. It is separate from the [WeLockIn desktop and mobile focus tools](https://github.com/welock-in). The repository and package retain earlier `we-welockin` / `WeLockInStudy` names.
+
+The sections below describe the room model, verification, local setup and limitations of the current implementation.
 
 Video study rooms with a shared focus timer. Next.js + WebRTC mesh via PeerJS.
 
