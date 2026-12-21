@@ -4,6 +4,7 @@ import {
   HEARTBEAT_MS,
   JOIN_BURST_DELAYS_MS,
 } from "@/lib/constants";
+import type { RoomSignal, RoomSignalRequest } from "./roomCall";
 import type { Peer, PeerStatus } from "@/lib/store/types";
 
 export type Refusal = "verification" | "full" | "ended" | "invalid";
@@ -138,6 +139,28 @@ export function startPresence(opts: Options) {
     void beat();
   }
 
+  // Only an admitted participant can exchange fallback SDP, and only
+  // with another member of this room. Keep the proof out of the URL.
+  async function signal(to: string, body: RoomSignalRequest): Promise<RoomSignal | null> {
+    if (stopped || !token) throw new Error("Room session ended");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), ANNOUNCE_TIMEOUT_MS);
+    try {
+      const response = await fetch(`/api/rooms/${encodeURIComponent(opts.roomId)}/signal`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...body, peerId, peerToken: token, to }),
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!response.ok || stopped) throw new Error("Room signaling unavailable");
+      const result = await response.json();
+      return result.signal ?? null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   refresh();
-  return { refresh, dispose };
+  return { refresh, dispose, signal };
 }

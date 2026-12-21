@@ -60,11 +60,34 @@ const TINT_KEYS = new Set([
   "sarcelle",
 ]);
 
+// The heartbeat and signaling endpoint must agree on valid targets and attempts.
+export const PEER_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const ATTEMPT_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// Only the target id and attempt nonce belong in a public roster entry.
+function sanitizeFallback(value: unknown): PeerStatus["fallback"] {
+  if (!Array.isArray(value)) return;
+  const requests: NonNullable<PeerStatus["fallback"]> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const { peerId, nonce } = item;
+    if (typeof peerId !== "string" || !PEER_ID.test(peerId)) continue;
+    if (typeof nonce !== "string" || !ATTEMPT_ID.test(nonce)) continue;
+    if (requests.some((request) => request.peerId === peerId)) continue;
+    requests.push({ peerId, nonce });
+    if (requests.length === ROOM_CAPACITY - 1) break;
+  }
+  return requests.length ? requests : undefined;
+}
+
 export function sanitizeStatus(status: unknown): PeerStatus {
   const s = (status ?? {}) as Record<string, unknown>;
+  const fallback = sanitizeFallback(s.fallback);
   return {
     muted: s.muted === true,
     ...(typeof s.camOff === "boolean" ? { camOff: s.camOff } : {}),
+    ...(fallback && { fallback }),
     away: s.away === true,
     deep: s.deep === true,
     tint: typeof s.tint === "string" && TINT_KEYS.has(s.tint) ? s.tint : "",

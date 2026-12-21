@@ -2,8 +2,10 @@ import type PeerJS from "peerjs";
 import type { MediaConnection } from "peerjs";
 import { VIDEO_MAX_BITRATE } from "@/lib/constants";
 import { ROOM_CAPACITY } from "@/lib/store/sanitize";
+import type { PeerStatus } from "@/lib/store/types";
+import { startRoomCall, type RoomSignal, type RoomSignalRequest } from "./roomCall";
 
-type Status = { muted: boolean; deep: boolean; camOff?: boolean; away?: boolean };
+type Status = Pick<PeerStatus, "muted" | "deep" | "camOff" | "fallback"> & { away?: boolean };
 type Member = { peerId: string; status: Status };
 type Timer = ReturnType<typeof setTimeout>;
 type Link = {
@@ -11,6 +13,12 @@ type Link = {
   failures: number;
   retry?: Timer;
   call?: MediaConnection;
+  outgoing?: boolean;
+  nonce?: string;
+  remoteNonce?: string;
+  roomCallId?: string;
+  roomRetries?: number;
+  wait?: Timer;
   detach?: () => void;
   issue?: string;
 };
@@ -21,7 +29,7 @@ const OFFER_WAIT_MS = 2_500;
 const STATUS_HINT = "wl:media-changed";
 const SETUP_MS = 18_000;
 const GRACE_MS = 6_000;
-const RETRIES_MS = [1_000, 3_000, 8_000];
+
 
 // A full room sends five simultaneous video encodes. Reapply after SDP
 // negotiation because sender parameters may be unavailable beforehand.
@@ -107,7 +115,9 @@ function close(call: MediaConnection) {
 }
 
 export function createMeshCalls(opts: {
-  peer: PeerJS;
+  peer?: PeerJS;
+  iceServers: RTCIceServer[];
+  signal: (to: string, body: RoomSignalRequest) => Promise<RoomSignal | null>;
   myId: string;
   stream: MediaStream;
   onStream: (id: string, stream: MediaStream | null) => void;
@@ -118,6 +128,7 @@ export function createMeshCalls(opts: {
   const links = new Map<string, Link>();
   const pending = new Map<string, { call: MediaConnection; timer: Timer }>();
   let disposed = false;
+  let roomOnly = !peer;
   let refreshTimer: Timer | undefined;
   let lastStatus: Status | undefined;
   let hintTimer: Timer | undefined;
@@ -167,6 +178,7 @@ export function createMeshCalls(opts: {
   // A pre-answer PeerJS close may never emit "close". Retire the call first
   // so late events cannot overwrite a replacement or remove its stream.
   function retire(link: Link) {
+    clearTimeout(link.wait);
     clearTimeout(link.retry);
     link.retry = undefined;
     const call = link.call;
@@ -176,37 +188,124 @@ export function createMeshCalls(opts: {
     if (call) close(call);
   }
 
-  function retry(id: string, link: Link, reason: string) {
+  // Negotiate a per-pair switch through authenticated presence. Both
+  // participants contribute a fresh nonce so an old offer can never be
+  // mistaken for the current attempt, even on simultaneous retries.
+  function fallbackStatus() {
+    const requests: NonNullable<PeerStatus["fallback"]> = [];
+    for (const [peerId, link] of links) {
+      if (link.nonce) requests.push({ peerId, nonce: link.nonce });
+    }
+    return requests;
+  }
+
+  function requestRoomCall(id: string, link: Link) {
     retire(link);
-    const delay = RETRIES_MS[link.failures++];
-    if (delay === undefined) {
-      report(id, link, reason + " Check your network and try reconnecting.");
+    link.nonce = crypto.randomUUID();
+    link.roomCallId = undefined;
+    report(id, link, "Switching to room signaling…");
+    requestRoster();
+    if (link.remoteNonce) {
+      connectRoom(id, link);
       return;
     }
+    // Look for the other side's acknowledgement before the next normal
+    // 10s heartbeat. Requests for multiple simultaneous links coalesce.
+    const delays = [2_000, 4_000, 10_000];
+    function waitForPeer() {
+      const delay = delays.shift();
+      if (!delay) {
+        report(id, link, "Waiting for the other participant. Ask them to reopen the room.");
+        return;
+      }
+      link.wait = setTimeout(() => {
+        if (link.remoteNonce) return;
+        requestRoster();
+        waitForPeer();
+      }, delay);
+    }
+    waitForPeer();
+  }
+
+  function connectRoom(id: string, link: Link) {
+    if (!link.nonce || !link.remoteNonce) return;
+    const [first, second] = myId < id
+      ? [link.nonce, link.remoteNonce]
+      : [link.remoteNonce, link.nonce];
+    const attempt = first.slice(0, 18) + second.slice(18);
+    if (link.roomCallId === attempt) return;
+    link.roomCallId = attempt;
+    attach(id, link);
+  }
+
+  function unavailable(message: string) {
+    // PeerJS 1.5.4 EXPIRE only carries a destination, not a connection id.
+    // A stale expiry must not kill an answer, inbound call or live stream.
+    const id = /^Could not connect to peer ([\w-]+)$/.exec(message)?.[1];
+    const link = id && links.get(id);
+    if (!link || !link.outgoing || !link.call || link.call.open) return;
+    requestRoster();
+    retry(id, link, "The call service couldn't reach this participant.");
+  }
+
+  function brokerReopened() {
+    // PeerJS cannot replay a pre-disconnect offer. Wait for the refreshed
+    // roster before redialing, and leave established calls alone.
+    for (const link of links.values()) {
+      if (link.outgoing && link.call && !link.call.open) retire(link);
+    }
+  }
+
+  function switchToRoomOnly() {
+    roomOnly = true;
+    for (const [id, link] of links) {
+      if (!link.nonce && !link.call?.open) requestRoomCall(id, link);
+    }
+  }
+
+  function retry(id: string, link: Link, reason: string) {
+    retire(link);
+    if (link.nonce) {
+      // Stop after one coordinated retry. Retrying forever cannot fix
+      // blocked UDP/TCP routes or unavailable TURN credentials.
+      if (!link.roomRetries) {
+        link.roomRetries = 1;
+        report(id, link, reason + " Retrying…");
+        link.retry = setTimeout(() => requestRoomCall(id, link), 2_000);
+      } else {
+        report(id, link, reason + " Check your network and try reconnecting.");
+      }
+      return;
+    }
+    if (roomOnly || link.failures >= 1) return requestRoomCall(id, link);
+    link.failures++;
     report(id, link, reason + " Reconnecting…");
     // The receiver must also recover when only its inbound path breaks.
     // Give the normal caller first chance to redial, then take over.
-    link.retry = setTimeout(() => dial(id, link), delay + (myId < id ? 0 : 2_000));
+    link.retry = setTimeout(() => dial(id, link), myId < id ? 1_000 : 3_000);
   }
 
   function dial(id: string, link: Link) {
     link.retry = undefined;
     if (disposed || links.get(id) !== link || link.call) return;
-    if (peer.disconnected || peer.destroyed) return; // sync resumes on open
+    if (roomOnly || !peer || id.startsWith("room-")) return requestRoomCall(id, link);
+    if (!peer.open || peer.disconnected || peer.destroyed) return; // sync resumes on open
     try {
       const call = peer.call(id, stream);
-      if (call) return attach(link, call, false);
+      if (call) return attach(id, link, call);
     } catch {
       // A synchronous offer failure must not abort the rest of the roster.
     }
     retry(id, link, "Could not start a call.");
   }
 
-  function attach(link: Link, call: MediaConnection, inbound: boolean) {
-    const id = call.peer;
+  function attach(id: string, link: Link, call?: MediaConnection, inbound = false) {
     retire(link);
     link.call = call;
-    const current = () => !disposed && link.call === call;
+    link.outgoing = !!call && !inbound;
+    let live = true;
+    const current = () => live && !disposed;
+    let roomCall: ReturnType<typeof startRoomCall> | undefined;
     const fail = (message: string) => {
       if (current()) retry(id, link, message);
     };
@@ -215,12 +314,21 @@ export function createMeshCalls(opts: {
     let grace: Timer | undefined;
     let stable: Timer | undefined;
     let stopStats: (() => void) | undefined;
-    const deadline = setTimeout(() => fail("The call did not connect."), SETUP_MS);
+    let relayAvailable = false;
+    const candidate = (event: RTCPeerConnectionIceEvent) => {
+      if (event.candidate?.type === "relay") relayAvailable = true;
+    };
+    const routeIssue = () => relayAvailable
+      ? "The media connection failed even with a relay available."
+      : "No direct connection or TURN relay was available.";
+    const deadline = setTimeout(() => {
+      fail(call ? "The call did not connect." : routeIssue());
+    }, call ? SETUP_MS : 40_000);
     const check = () => {
       if (!current() || !pc) return;
       const states = [pc.connectionState, pc.iceConnectionState];
       if (states.includes("failed") || states.includes("closed")) {
-        fail("The media connection failed.");
+        fail(call ? "The media connection failed." : routeIssue());
       } else if (states.includes("disconnected")) {
         grace ??= setTimeout(() => fail("The media connection dropped."), GRACE_MS);
       } else if (remote && (states.includes("connected") || states.includes("completed"))) {
@@ -229,28 +337,34 @@ export function createMeshCalls(opts: {
         grace = undefined;
         report(id, link);
         // Repeatedly connecting without any RTP must still exhaust retries.
-        stable ??= setTimeout(() => { link.failures = 0; }, 35_000);
+        stable ??= setTimeout(() => {
+          link.failures = 0;
+          link.roomRetries = 0;
+        }, 35_000);
         stopStats ??= monitorRtp(pc, link, () => remote?.getTracks() ?? [], fail);
       }
     };
     let channel: RTCDataChannel | undefined;
-    call.on("willCloseOnRemote", () => {
+    call?.on("willCloseOnRemote", () => {
       if (!current()) return;
       channel = call.dataChannel;
       channel?.addEventListener("message", handleHint);
     });
     link.detach = () => {
+      live = false;
       channel?.removeEventListener("message", handleHint);
       clearTimeout(deadline);
       clearTimeout(grace);
       clearTimeout(stable);
       stopStats?.();
+      pc?.removeEventListener("icecandidate", candidate);
       pc?.removeEventListener("connectionstatechange", check);
       pc?.removeEventListener("iceconnectionstatechange", check);
+      roomCall?.close();
       if (remote) onStream(id, null);
     };
-    call.on("error", () => fail("The media connection failed."));
-    call.on("close", () => {
+    call?.on("error", () => fail("The media connection failed."));
+    call?.on("close", () => {
       if (!current()) return;
       retire(link);
       // Closing a tab is normal. Allow a fresh roster to remove the member
@@ -258,18 +372,31 @@ export function createMeshCalls(opts: {
       requestRoster();
       link.retry = setTimeout(() => retry(id, link, "The call closed."), 2_500);
     });
-    call.on("stream", (received) => {
+    const receive = (received: MediaStream) => {
       if (!current() || !received) return;
       remote = received;
       if (pc) capBitrate(pc);
       onStream(id, received);
       check();
-    });
+    };
     try {
-      if (inbound) call.answer(stream);
-      if (!current()) return;
-      pc = call.peerConnection;
+      if (call) {
+        call.on("stream", receive);
+        if (inbound) call.answer(stream);
+        if (!current()) return;
+        pc = call.peerConnection;
+      } else {
+        roomCall = startRoomCall({
+          myId, remoteId: id, id: link.roomCallId!, stream,
+          iceServers: opts.iceServers,
+          signal: (body) => opts.signal(id, body),
+          onStream: receive,
+          onFailure: fail,
+        });
+        pc = roomCall.pc;
+      }
       capBitrate(pc);
+      pc.addEventListener("icecandidate", candidate);
       pc.addEventListener("connectionstatechange", check);
       pc.addEventListener("iceconnectionstatechange", check);
       check();
@@ -284,13 +411,21 @@ export function createMeshCalls(opts: {
     const link = links.get(id);
     if (link) {
       if (link.call === call) return;
+      if (link.remoteNonce || roomOnly) return close(call);
+      // Older tabs cannot negotiate the fallback, but can still call us.
+      link.nonce = undefined;
       // Crossed offers: both clients keep the lower id's outgoing call.
       if (myId < id && link.call && !link.call.open) return close(call);
-      return attach(link, call, true);
+      return attach(id, link, call, true);
     }
     // A legitimate new offer can beat our roster poll. Never send local
     // media to an unknown caller, even while waiting for first admission.
-    if (pending.has(id) || pending.size >= ROOM_CAPACITY) return close(call);
+    const previous = pending.get(id);
+    if (previous) {
+      if (previous.call === call) return;
+      clearTimeout(previous.timer);
+      close(previous.call);
+    } else if (pending.size >= ROOM_CAPACITY) return close(call);
     const timer = setTimeout(() => {
       pending.delete(id);
       close(call);
@@ -320,8 +455,15 @@ export function createMeshCalls(opts: {
       if (offer) {
         pending.delete(id);
         clearTimeout(offer.timer);
+      }
+      link.remoteNonce = status.fallback?.find((entry) => entry.peerId === myId)?.nonce;
+      if (link.remoteNonce || link.nonce || id.startsWith("room-") || (roomOnly && !link.call?.open)) {
+        if (offer) close(offer.call);
+        if (!link.nonce) requestRoomCall(id, link);
+        else connectRoom(id, link);
+      } else if (offer) {
         incoming(offer.call);
-      } else if (!link.call && !link.retry && link.failures <= RETRIES_MS.length) {
+      } else if (!link.call && !link.retry) {
         if (myId < id || link.failures) dial(id, link);
         else link.retry = setTimeout(() => dial(id, link), OFFER_WAIT_MS);
       }
@@ -334,7 +476,14 @@ export function createMeshCalls(opts: {
       if (partial && !link.issue) continue;
       retire(link);
       link.failures = 0;
-      dial(id, link);
+      link.roomRetries = 0;
+      if (link.remoteNonce || roomOnly) {
+        requestRoomCall(id, link);
+      } else {
+        // A participant on an older deployment may only speak PeerJS.
+        link.nonce = undefined;
+        dial(id, link);
+      }
     }
   }
 
@@ -354,5 +503,7 @@ export function createMeshCalls(opts: {
     links.clear();
   }
 
-  return { sync, incoming, repair, dispose };
+  return {
+    sync, incoming, repair, dispose, unavailable, fallbackStatus, switchToRoomOnly, brokerReopened,
+  };
 }

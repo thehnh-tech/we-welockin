@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type PeerJS from "peerjs";
-import { buildPeerOptions, peerErrorMessage } from "@/lib/rtc-config";
+import { buildIceServers, buildPeerOptions, peerErrorMessage } from "@/lib/rtc-config";
 import type { Peer as RosterEntry, PeerStatus } from "@/lib/store/types";
 import { createMeshCalls } from "./meshCalls";
 import { startPresence, type Refusal } from "./presence";
@@ -39,9 +39,12 @@ export function usePeerMesh(opts: {
     const stream = localStream;
     const username = pseudo;
     let peer: PeerJS | undefined;
+    let iceServers = buildIceServers();
     let calls: ReturnType<typeof createMeshCalls> | undefined;
     let presence: ReturnType<typeof startPresence> | undefined;
     let suspended = false;
+    let brokerRetries = 0;
+    let roomOnly = false;
     let generation = 0;
     let retryDelay = 1_000;
     let retryTimer: Timer | undefined;
@@ -49,6 +52,8 @@ export function usePeerMesh(opts: {
 
     function reset() {
       generation++;
+      roomOnly = false;
+      brokerRetries = 0;
       clearTimeout(deadline);
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -71,6 +76,8 @@ export function usePeerMesh(opts: {
     function retry(message: string, newIdentity = false) {
       if (suspended) return;
       if (newIdentity) reset();
+      else if (roomOnly) return;
+      else if (presence && brokerRetries >= 2) return switchToRoom();
       setSignalWarning(message);
       if (retryTimer) return;
       clearTimeout(deadline);
@@ -78,11 +85,29 @@ export function usePeerMesh(opts: {
       retryDelay = Math.min(retryDelay * 2, 30_000);
     }
 
+    function switchToRoom() {
+      if (suspended) return;
+      clearTimeout(deadline);
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      setSignalWarning(null);
+      roomOnly = true;
+      if (presence) {
+        // Existing media can survive a lost signaling socket.
+        calls?.switchToRoomOnly();
+        presence.refresh();
+        return;
+      }
+      generation++;
+      const old = peer;
+      peer = undefined;
+      old?.destroy();
+      startSession("room-" + crypto.randomUUID());
+    }
+
     function watchOpen() {
       clearTimeout(deadline);
-      deadline = setTimeout(() => {
-        retry("The call service isn't responding. Reconnecting…", true);
-      }, 15_000);
+      deadline = setTimeout(switchToRoom, 8_000);
     }
 
     function reconnect() {
@@ -93,13 +118,60 @@ export function usePeerMesh(opts: {
         reset();
         void init();
       } else if (peer.disconnected) {
+        brokerRetries++;
         watchOpen();
         try {
           peer.reconnect();
         } catch {
-          retry("Reconnecting to the call service…", true);
+          switchToRoom();
         }
       }
+    }
+
+    function startSession(id: string, client?: PeerJS) {
+      const version = generation;
+      calls = createMeshCalls({
+        myId: id,
+        peer: client,
+        iceServers,
+        signal: (to, body) => {
+          if (!presence || version !== generation) throw new Error("Session ended");
+          return presence.signal(to, body);
+        },
+        stream,
+        refresh: () => presence?.refresh(),
+        onStream: (pid, remote) => {
+          if (version === generation) setStreams((prev) => updateEntry(prev, pid, remote));
+        },
+        onIssue: (pid, message) => {
+          if (version !== generation) return;
+          if (!message) setDismissed(null);
+          setIssues((prev) => updateEntry(prev, pid, message));
+        },
+      });
+      presence = startPresence({
+        peerId: id,
+        roomId,
+        username,
+        status: () => {
+          const status = statusRef.current;
+          const fallback = calls?.fallbackStatus();
+          return status && fallback?.length ? { ...status, fallback } : status;
+        },
+        onRoster: (peers) => {
+          retryDelay = 1_000;
+          setServerWarning(null);
+          setMyPeerId(id);
+          setRoster(peers);
+          calls?.sync(peers);
+        },
+        onWarning: setServerWarning,
+        onRefused: (reason) => {
+          suspend();
+          onRefused(reason);
+        },
+        onTaken: () => retry("Your seat needs a new connection. Rejoining…", true),
+      });
     }
 
     async function init() {
@@ -107,59 +179,30 @@ export function usePeerMesh(opts: {
       watchOpen();
       let client: PeerJS;
       try {
-        const { default: Peer } = await import("peerjs");
+        const { default: Peer, util } = await import("peerjs");
         if (suspended || version !== generation) return;
-        client = new Peer(buildPeerOptions());
+        iceServers = buildIceServers(util.defaultConfig.iceServers);
+        client = new Peer(buildPeerOptions(iceServers));
       } catch {
-        if (version === generation) retry("Couldn't start video calls. Retrying…", true);
+        if (version === generation) switchToRoom();
         return;
       }
       peer = client;
       client.on("open", (id) => {
-        if (client !== peer) return;
+        if (client !== peer || roomOnly) return;
+        brokerRetries = 0;
         clearTimeout(deadline);
         clearTimeout(retryTimer);
         retryTimer = undefined;
         setSignalWarning(null);
         setDismissed(null);
         if (presence) {
+          calls?.brokerReopened();
           presence.refresh();
           return;
         }
 
-        calls = createMeshCalls({
-          myId: id,
-          peer: client,
-          stream,
-          refresh: () => presence?.refresh(),
-          onStream: (pid, remote) => {
-            if (client === peer) setStreams((prev) => updateEntry(prev, pid, remote));
-          },
-          onIssue: (pid, message) => {
-            if (client !== peer) return;
-            if (!message) setDismissed(null);
-            setIssues((prev) => updateEntry(prev, pid, message));
-          },
-        });
-        presence = startPresence({
-          peerId: id,
-          roomId,
-          username,
-          status: () => statusRef.current,
-          onRoster: (peers) => {
-            retryDelay = 1_000;
-            setServerWarning(null);
-            setMyPeerId(id);
-            setRoster(peers);
-            calls?.sync(peers);
-          },
-          onWarning: setServerWarning,
-          onRefused: (reason) => {
-            suspend();
-            onRefused(reason);
-          },
-          onTaken: () => retry("Your seat needs a new connection. Rejoining…", true),
-        });
+        startSession(id, client);
       });
       client.on("call", (call) => {
         if (client !== peer || !calls) call.close();
@@ -168,25 +211,31 @@ export function usePeerMesh(opts: {
       client.on("disconnected", () => {
         if (client === peer) retry("Lost contact with the call service. Reconnecting…");
       });
-      client.on("error", ({ type }) => {
-        if (client !== peer) return;
+      client.on("error", ({ type, message: detail }) => {
+        if (client !== peer || roomOnly) return;
         // Per-call failures are handled by the call manager. PeerJS may
         // destroy itself after a fatal error, even before the first open.
-        if (type === "peer-unavailable" || type === "webrtc") return;
-        const message = peerErrorMessage(type) ?? "The call service is unavailable. Retrying…";
-        if (type === "browser-incompatible" || type === "invalid-key" || type === "ssl-unavailable") {
-          reset();
-          setSignalWarning(message);
+        if (type === "peer-unavailable") {
+          calls?.unavailable(detail);
           return;
         }
-        retry(message, type === "unavailable-id" || !presence);
+        if (type === "webrtc") return;
+        const message = peerErrorMessage(type) ?? "The call service is unavailable. Retrying…";
+        if (type === "browser-incompatible") {
+          reset();
+          setSignalWarning(message);
+        } else if (!presence || type === "invalid-key" || type === "ssl-unavailable") {
+          switchToRoom();
+        } else {
+          retry(message, type === "unavailable-id");
+        }
       });
     }
 
     const refresh = () => presence?.refresh();
     function resume() {
       if (suspended) return;
-      if (retryTimer || peer?.disconnected || peer?.destroyed) reconnect();
+      if (!roomOnly && (retryTimer || peer?.disconnected || peer?.destroyed)) reconnect();
       else refresh();
     }
     function suspend() {
@@ -204,7 +253,7 @@ export function usePeerMesh(opts: {
       refresh,
       repair: () => {
         setDismissed(null);
-        if (!peer || peer.destroyed || peer.disconnected) reconnect();
+        if (!presence || (!roomOnly && peer?.disconnected)) reconnect();
         else {
           refresh();
           calls?.repair();

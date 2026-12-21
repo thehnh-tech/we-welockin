@@ -208,6 +208,26 @@ describe.each(backends)("StoreBackend contract: $name", ({ backend }) => {
         expect(second?.peers[0].joinedAt).toBe(first?.peers[0].joinedAt);
       });
 
+      it("relays only active fallback requests to other participants", async () => {
+        const sender = { roomId: room.id, peerId: "a", username: "A" };
+        const receiver = { roomId: room.id, peerId: "b", username: "B" };
+        const request = {
+          peerId: receiver.peerId,
+          nonce: "afc8cdbd-666d-4e0b-921a-fce3bafb885e",
+        };
+        const readStatus = async () => {
+          const res = await store().announce(receiver);
+          return res?.peers.find((p) => p.peerId === sender.peerId)?.status;
+        };
+        await store().announce({
+          ...sender,
+          status: { fallback: [request, request, { peerId: "c", nonce: "invalid" }] },
+        });
+        expect((await readStatus())?.fallback).toEqual([request]);
+        await store().announce(sender);
+        expect(await readStatus()).not.toHaveProperty("fallback");
+      });
+
       it("relays explicit camera toggles and tolerates older clients", async () => {
         const peer = { roomId: room.id, peerId: "a", username: "A" };
         const camera = async () => (await store().listPeers(room.id))[0].status.camOff;

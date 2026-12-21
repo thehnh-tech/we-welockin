@@ -11,6 +11,7 @@ class Client extends EventEmitter {
     super();
     clients.push(this);
   }
+  open = true;
   disconnected = false;
   destroyed = false;
   reconnect = vi.fn(() => { this.disconnected = false; });
@@ -19,7 +20,7 @@ class Client extends EventEmitter {
     this.emit("disconnected");
   });
 }
-vi.mock("peerjs", () => ({ default: Client }));
+vi.mock("peerjs", () => ({ default: Client, util: { defaultConfig: { iceServers: [] } } }));
 
 const stream = {} as MediaStream;
 const statusRef = { current: { muted: false, deep: false, away: false, tint: "" } };
@@ -108,11 +109,13 @@ describe("signaling lifecycle", () => {
   });
 
   it("recovers when the broker never opens", async () => {
-    await tick(17_000);
+    await tick(8_000);
     expect(clients[0].destroy).toHaveBeenCalledOnce();
-    expect(clients).toHaveLength(2);
-    await act(async () => { clients[1].emit("open", "second"); });
+    expect(clients).toHaveLength(1);
     expect(current.connected).toBe(true);
+    expect(current.myPeerId).toMatch(/^room-/);
+    await act(async () => { clients[0].emit("open", "late"); });
+    expect(current.myPeerId).toMatch(/^room-/);
   });
 
   it("leaves once on pagehide and rejoins after a back-forward cache restore", async () => {

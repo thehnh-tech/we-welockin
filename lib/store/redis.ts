@@ -44,7 +44,7 @@ const FEED_KEY = `${P}feed`;
 const feedTtlSec = () => 2 + Math.floor(Math.random() * 3);
 
 let client: Redis | null = null;
-function redis(): Redis {
+export function redis(): Redis {
   if (!client) {
     const env = getRedisEnv();
     if (!env) throw new Error("Redis backend selected but no credentials set");

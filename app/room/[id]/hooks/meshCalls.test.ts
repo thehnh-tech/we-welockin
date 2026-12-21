@@ -4,6 +4,9 @@ import type { MediaConnection } from "peerjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIDEO_MAX_BITRATE } from "@/lib/constants";
 import { createMeshCalls } from "./meshCalls";
+import { startRoomCall } from "./roomCall";
+
+vi.mock("./roomCall", () => ({ startRoomCall: vi.fn() }));
 
 function makeCall(peer: string) {
   const video = {
@@ -38,20 +41,25 @@ const member = (peerId: string) => ({
 });
 
 function setup(myId = "a") {
-  const peer = { call: vi.fn(makeCall) };
+  const peer = { open: true, call: vi.fn(makeCall) };
   const callbacks = { onStream: vi.fn(), onIssue: vi.fn(), refresh: vi.fn() };
   const mesh = createMeshCalls({
-    myId, stream: {} as MediaStream, peer: peer as unknown as PeerJS, ...callbacks,
+    myId, iceServers: [], signal: vi.fn(), stream: {} as MediaStream, peer: peer as unknown as PeerJS, ...callbacks,
   });
   return {
-    ...callbacks, ...mesh, dial: peer.call,
+    ...callbacks, ...mesh, dial: peer.call, peer,
     call: (index = 0) => peer.call.mock.results[index].value as ReturnType<typeof makeCall>,
     incoming: (offer: ReturnType<typeof makeCall>) => mesh.incoming(offer as unknown as MediaConnection),
   };
 }
 
 describe("room media calls", () => {
-  beforeEach(() => { vi.useFakeTimers(); });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(startRoomCall).mockReset().mockImplementation(() => ({
+      pc: makeCall("room").peerConnection as unknown as RTCPeerConnection, close: vi.fn(),
+    }));
+  });
   afterEach(() => { vi.useRealTimers(); });
 
   it("only answers a pending offer after admission and expires unknown callers", () => {
@@ -108,18 +116,116 @@ describe("room media calls", () => {
     expect(mesh.refresh).toHaveBeenCalledTimes(2);
   });
 
+  it("handles EXPIRE only for an unanswered outgoing call and accepts a reverse offer", () => {
+    const mesh = setup();
+    mesh.sync([member("b"), member("c")]);
+    mesh.call(1).connect();
+    mesh.unavailable("Could not connect to peer c");
+    expect(mesh.call(1).close).not.toHaveBeenCalled();
+    mesh.unavailable("Could not connect to peer b");
+    expect(mesh.call().close).toHaveBeenCalledOnce();
+    const inbound = makeCall("b");
+    mesh.incoming(inbound);
+    mesh.unavailable("Could not connect to peer b");
+    inbound.connect();
+    vi.advanceTimersByTime(4_000);
+    expect(mesh.refresh).toHaveBeenCalledOnce();
+    expect(inbound.answer).toHaveBeenCalledOnce();
+    expect(inbound.close).not.toHaveBeenCalled();
+    expect(mesh.dial).toHaveBeenCalledTimes(2);
+    mesh.dispose();
+  });
+
+  it("stops redialing an unavailable participant who left the roster", () => {
+    const mesh = setup();
+    mesh.sync([member("b")]);
+    mesh.unavailable("Could not connect to peer b");
+    mesh.sync([]);
+    vi.advanceTimersByTime(35_000);
+    expect(mesh.dial).toHaveBeenCalledOnce();
+    expect(mesh.fallbackStatus()).toEqual([]);
+  });
+
+  it("waits for the socket to open before signaling", () => {
+    const mesh = setup();
+    mesh.peer.open = false;
+    mesh.sync([member("b")]);
+    expect(mesh.dial).not.toHaveBeenCalled();
+    mesh.peer.open = true;
+    mesh.sync([member("b")]);
+    expect(mesh.dial).toHaveBeenCalledOnce();
+    mesh.dispose();
+  });
+
+  it("keeps only the latest offer if admission races a retry", () => {
+    const mesh = setup("z");
+    const first = makeCall("a");
+    const last = makeCall("a");
+    mesh.incoming(first);
+    mesh.incoming(last);
+    mesh.sync([member("a")]);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(first.answer).not.toHaveBeenCalled();
+    expect(last.answer).toHaveBeenCalledOnce();
+    mesh.dispose();
+  });
+
+  it("switches one pair after repeated EXPIRE and agrees on a new id after repair", () => {
+    const alice = setup("a");
+    const bob = setup("b");
+    alice.sync([member("b"), member("c")]);
+    alice.call(1).connect();
+    alice.unavailable("Could not connect to peer b");
+    vi.advanceTimersByTime(1_000);
+    alice.unavailable("Could not connect to peer b");
+    const report = (peerId: string, mesh: ReturnType<typeof setup>) => ({
+      peerId, status: { ...member(peerId).status, fallback: mesh.fallbackStatus() },
+    });
+    const sync = () => {
+      bob.sync([report("a", alice)]);
+      alice.sync([report("b", bob), member("c")]);
+    };
+    sync();
+    sync();
+    const attempts = () => vi.mocked(startRoomCall).mock.calls.map(([opts]) => opts.id);
+    expect(attempts()).toHaveLength(2);
+    expect(attempts()[0]).toBe(attempts()[1]);
+    alice.repair();
+    sync();
+    expect(attempts()).toHaveLength(4);
+    expect(attempts()[2]).toBe(attempts()[3]);
+    expect(attempts()[2]).not.toBe(attempts()[0]);
+    expect(alice.call(1).close).not.toHaveBeenCalled();
+    alice.dispose();
+    bob.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retains a healthy link through broker reconnection and replaces only unanswered offers", () => {
+    const mesh = setup();
+    mesh.sync([member("b"), member("c")]);
+    mesh.call(1).connect();
+    mesh.brokerReopened();
+    expect(mesh.call().close).toHaveBeenCalledOnce();
+    expect(mesh.call(1).close).not.toHaveBeenCalled();
+    mesh.sync([member("b"), member("c")]);
+    expect(mesh.dial).toHaveBeenCalledTimes(3);
+    mesh.dispose();
+  });
+
   it("bounds retries without answer or close, and manual repair can try again", () => {
     const mesh = setup();
     mesh.sync([member("b")]);
     vi.advanceTimersByTime(180_000);
     mesh.sync([member("b")]);
-    expect(mesh.dial).toHaveBeenCalledTimes(4);
+    expect(mesh.dial).toHaveBeenCalledTimes(2);
     expect(mesh.call().close).toHaveBeenCalledOnce();
-    expect(mesh.onIssue).toHaveBeenLastCalledWith("b", expect.stringContaining("network"));
+    expect(mesh.fallbackStatus()).toEqual([{ peerId: "b", nonce: expect.any(String) }]);
+    expect(mesh.onIssue).toHaveBeenLastCalledWith("b", expect.stringContaining("reopen"));
     mesh.repair();
-    mesh.call(4).connect();
+    mesh.call(2).connect();
     expect(mesh.onIssue).toHaveBeenLastCalledWith("b", null);
-    expect(mesh.call(4).video.setParameters).toHaveBeenCalledWith({
+    expect(mesh.call(2).video.setParameters).toHaveBeenCalledWith({
       encodings: [{ maxBitrate: VIDEO_MAX_BITRATE }],
     });
   });

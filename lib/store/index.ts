@@ -117,6 +117,13 @@ export function allowHeartbeat(
   ]);
 }
 
+// While recovering, a seat may negotiate five links at once. At one poll
+// every two seconds that's 150 polls/minute plus offers, answers and retries.
+// This budget must never take away the caller's ordinary heartbeats.
+export function allowSignal(roomId: string, peerId: string): Promise<boolean> {
+  return allow(`signal:${roomId}:${peerId}`, 180, 60);
+}
+
 // Reads: room lookup and roster — one or two per person per session, so this
 // is orders of magnitude above real use. It exists to bound id-space walking:
 // at this rate, stumbling onto any live room takes weeks of sustained,

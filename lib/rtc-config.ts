@@ -5,7 +5,7 @@ import type { PeerJSOption } from "peerjs";
 // point at a self-hosted peerjs-server without code changes. All values are
 // inlined at build time.
 
-export function buildIceServers(): RTCIceServer[] {
+export function buildIceServers(defaults: RTCIceServer[] = []): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:global.stun.twilio.com:3478" },
@@ -13,27 +13,33 @@ export function buildIceServers(): RTCIceServer[] {
 
   // NEXT_PUBLIC_TURN_URL may be a single url or a comma-separated list.
   const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
-  if (turnUrl) {
+  const username = process.env.NEXT_PUBLIC_TURN_USERNAME;
+  const credential = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
+  if (turnUrl && username && credential) {
     const urls = turnUrl
       .split(",")
       .map((s) => s.trim())
-      .filter(Boolean);
-    if (urls.length) {
-      servers.push({
-        urls,
-        username: process.env.NEXT_PUBLIC_TURN_USERNAME,
-        credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL,
-      });
+      .filter((url) => /^turns?:[^/\s]+$/i.test(url));
+    if (urls.length) return [...servers, { urls, username, credential }];
+  }
+
+  // PeerJS replaces its entire RTCConfiguration when passed a config. Keep
+  // its bundled TURN fallback on the public service, including on mobile
+  // networks where STUN alone cannot establish a route between the peers.
+  if (!process.env.NEXT_PUBLIC_PEER_HOST) {
+    for (const server of defaults) {
+      const urls = [server.urls].flat().filter((url) => /^turns?:/i.test(url));
+      if (urls.length) servers.push({ ...server, urls });
     }
   }
 
   return servers;
 }
 
-export function buildPeerOptions(): PeerJSOption {
+export function buildPeerOptions(iceServers: RTCIceServer[]): PeerJSOption {
   const options: PeerJSOption = {
     debug: 1,
-    config: { iceServers: buildIceServers() },
+    config: { iceServers },
   };
 
   // Self-hosted signaling (optional). Without these, PeerJS uses its public

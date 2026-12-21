@@ -27,8 +27,8 @@ Video study rooms with a shared focus timer. Next.js + WebRTC mesh via PeerJS.
 - **Room** opens your camera/mic and connects you peer-to-peer with everyone
   else. The timer runs in the center, synced from the server's `startedAt`.
 - **Video** uses [PeerJS](https://peerjs.com/) with a mesh topology (each peer
-  calls every other peer). PeerJS's free public cloud handles signaling, so the
-  app stays fully serverless-friendly on Vercel.
+  calls every other peer). PeerJS normally handles signaling. If the broker
+  is unavailable, the room API can exchange connection details instead.
 - **Peer presence** is normally announced every 10s via simple REST endpoints — no
   WebSocket server needed. The heartbeat carries presence only; a room's
   identity is fixed at creation and read from the store.
@@ -173,6 +173,23 @@ the old seat can remain for 30 seconds. A full room checks again automatically
 with capture off. A refresh in the same tab restores mic and camera choices
 when session storage is available.
 
+### When PeerJS cannot reach a participant
+
+PeerJS reports `Could not connect to peer` when a queued signaling message
+expires. The client refreshes the roster and retries unanswered offers. It
+ignores late errors for established calls. After two failed attempts, both
+peers switch that link to native WebRTC. If the broker never opens, a
+participant can join through the room API alone. Both browsers need this
+version, so reload older tabs after deployment.
+
+The fallback uses authenticated `POST /api/rooms/[id]/signal` requests.
+The room store holds the latest offer or answer per direction, scoped to
+two current seats. These session descriptions can include IP addresses.
+They expire after 60 seconds and MongoDB removes expired records on its next
+TTL sweep. Avoid logging request bodies. Audio and video continue to travel
+over WebRTC. Switching signaling services cannot replace a working TURN
+relay on networks that block direct connections.
+
 ### Regression checks
 
 Run `npm test`, `npm run typecheck`, `npm run lint` and `npm run build`.
@@ -201,8 +218,10 @@ to capture audio and video.
   `peerjs-server` and set `NEXT_PUBLIC_PEER_HOST/PORT/PATH/SECURE` (see
   `.env.example`); they feed `lib/rtc-config.ts`.
 - Some users behind symmetric NATs (corporate/cellular) fail to connect with
-  STUN alone. Set `NEXT_PUBLIC_TURN_URL/USERNAME/CREDENTIAL` to add a TURN
-  server — free credentials at the
-  [Open Relay Project](https://www.metered.ca/tools/openrelay/). These public
-  variables are bundled at build time. Redeploy after changing them and
-  confirm a relay candidate pair actually connects on a restricted network.
+  STUN alone. With the public broker, the app keeps PeerJS's bundled TURN
+  servers by default. Their availability is outside this app's control.
+  For production set `NEXT_PUBLIC_TURN_URL`, `NEXT_PUBLIC_TURN_USERNAME`
+  and `NEXT_PUBLIC_TURN_CREDENTIAL` together. Prefer a provider supporting
+  TURN over TLS on TCP port 443 as well as UDP. Use only client credentials
+  intended for public distribution. Redeploy and verify that the browser
+  can gather and select a relay candidate on a restricted network.

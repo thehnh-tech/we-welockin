@@ -2,6 +2,7 @@
 export type PeerStatus = {
   muted: boolean;
   camOff?: boolean; // older clients do not announce their camera state
+  fallback?: { peerId: string; nonce: string }[]; // pending signaling requests
   away: boolean;
   deep: boolean; // Deep Focus engaged
   tint: string; // chosen avatar tint key ("" = automatic)

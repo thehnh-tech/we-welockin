@@ -70,7 +70,7 @@ export async function readJsonBody<T>(
     };
   }
   const raw = await req.text();
-  if (raw.length > maxBytes) {
+  if (new TextEncoder().encode(raw).byteLength > maxBytes) {
     return {
       ok: false,
       response: NextResponse.json(
