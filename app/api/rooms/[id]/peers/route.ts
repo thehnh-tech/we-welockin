@@ -7,6 +7,7 @@ import {
   removePeer,
 } from "@/lib/store";
 import { ROOM_CAPACITY, sanitizeRoomId } from "@/lib/store/sanitize";
+import type { PeerStatus } from "@/lib/store/types";
 import { VERIFIED_COOKIE, verifyVerifiedToken } from "@/lib/verify/token";
 import { signPeerToken, verifyPeerToken } from "@/lib/verify/peerToken";
 import {
@@ -16,6 +17,7 @@ import {
   rateLimited,
   readJsonBody,
 } from "@/lib/http";
+import { roomUnavailable } from "../unavailable";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -36,18 +38,24 @@ export async function POST(
   const { id } = await params;
   const roomId = sanitizeRoomId(id);
   if (!roomId) return badRoom();
+  return announcePeer(req, roomId).catch(() => roomUnavailable("announce"));
+}
 
+async function announcePeer(req: NextRequest, roomId: string) {
   const body = await readJsonBody<{
     peerId?: string;
-    peerToken?: string;
+    peerToken?: string | null;
     username?: string;
-    status?: { muted?: boolean; away?: boolean; deep?: boolean };
+    status?: Partial<PeerStatus>;
   }>(req, MAX_BODY_BYTES);
   if (!body.ok) return body.response;
 
-  const peerId = (body.value.peerId ?? "").toString();
-  if (!peerId) {
+  const { peerId, peerToken, username } = body.value;
+  if (typeof peerId !== "string" || !peerId || peerId.length > 64) {
     return NextResponse.json({ error: "peerId required" }, { status: 400 });
+  }
+  if (peerToken != null && typeof peerToken !== "string") {
+    return NextResponse.json({ error: "invalid_token" }, { status: 400 });
   }
 
   // The body is read before rate limiting (it is size-capped, so that's safe)
@@ -55,7 +63,7 @@ export async function POST(
   // itself with its peer token — a local HMAC check — and pays a per-seat
   // budget, so heartbeats from a whole campus behind one NAT never starve
   // each other. Everyone else (first joins) shares the per-IP budget.
-  const peerTokenValid = verifyPeerToken(roomId, peerId, body.value.peerToken);
+  const peerTokenValid = verifyPeerToken(roomId, peerId, peerToken);
   const verified = verifyVerifiedToken(req.cookies.get(VERIFIED_COOKIE)?.value);
   const ip = clientIp(req);
 
@@ -86,7 +94,7 @@ export async function POST(
     {
       roomId,
       peerId,
-      username: (body.value.username ?? "").toString(),
+      username: typeof username === "string" ? username : "",
       status: body.value.status,
     },
     { callerVerified: !!verified, peerTokenValid }
@@ -118,11 +126,10 @@ export async function POST(
     );
   }
 
-  return NextResponse.json({
-    peers,
-    room,
-    peerToken: signPeerToken(roomId, peerId),
-  });
+  return NextResponse.json(
+    { peers, room, peerToken: signPeerToken(roomId, peerId) },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
 
 export async function DELETE(
@@ -132,22 +139,36 @@ export async function DELETE(
   const { id } = await params;
   const roomId = sanitizeRoomId(id);
   if (!roomId) return badRoom();
+  return leaveRoom(req, roomId).catch(() => roomUnavailable("leave"));
+}
 
-  // No JSON body here, so this route needs its own cross-site guard rather
-  // than inheriting readJsonBody's.
+async function leaveRoom(req: NextRequest, roomId: string) {
   if (isCrossSite(req)) return crossSiteRejected();
 
   if (!(await allowMutation(clientIp(req)))) return rateLimited(10);
 
-  const peerId = req.nextUrl.searchParams.get("peerId");
-  if (!peerId) {
+  // New clients send the proof in the body, keeping it out of access logs.
+  // Older tabs still open during deployment use a bodyless DELETE.
+  let peerId: unknown;
+  let peerToken: unknown;
+  if (req.headers.has("content-type")) {
+    const body = await readJsonBody<{ peerId?: unknown; peerToken?: unknown }>(
+      req, MAX_BODY_BYTES
+    );
+    if (!body.ok) return body.response;
+    ({ peerId, peerToken } = body.value);
+  } else {
+    peerId = req.nextUrl.searchParams.get("peerId");
+    peerToken = req.nextUrl.searchParams.get("token");
+  }
+  if (typeof peerId !== "string" || !peerId || peerId.length > 64) {
     return NextResponse.json({ error: "peerId required" }, { status: 400 });
   }
 
   // Leaving is only ever your own decision. The peer id is visible to the
   // whole room, so requiring the token is what stops one participant from
   // kicking another — repeatedly, and from outside the room entirely.
-  if (!verifyPeerToken(roomId, peerId, req.nextUrl.searchParams.get("token"))) {
+  if (typeof peerToken !== "string" || !verifyPeerToken(roomId, peerId, peerToken)) {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
 

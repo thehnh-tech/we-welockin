@@ -55,7 +55,7 @@ type PeerDoc = {
   username: string;
   joinedAt: number;
   lastSeen: number;
-  status: { muted: boolean; away: boolean; deep: boolean; tint: string };
+  status: Peer["status"];
   expiresAt: Date;
 };
 

@@ -245,7 +245,7 @@ function execCommand(
       }
       return out;
     }
-    case "ZRANGEBYSCORE": {
+    case "ZREMRANGEBYSCORE": {
       // Only what the seat script asks for: a numeric or -inf/+inf bound,
       // optionally exclusive with a leading "(".
       const bound = (raw: string, whenInfinite: number): number => {
@@ -259,13 +259,14 @@ function execCommand(
       const max = bound(maxRaw, Infinity);
       const minExclusive = minRaw.startsWith("(");
       const maxExclusive = maxRaw.startsWith("(");
-      return sorted(store.zset(key))
-        .filter(([, score]) => {
-          const okMin = minExclusive ? score > min : score >= min;
-          const okMax = maxExclusive ? score < max : score <= max;
-          return okMin && okMax;
-        })
-        .map(([member]) => member);
+      const z = store.zset(key);
+      let removed = 0;
+      for (const [member, score] of z) {
+        const okMin = minExclusive ? score > min : score >= min;
+        const okMax = maxExclusive ? score < max : score <= max;
+        if (okMin && okMax && z.delete(member)) removed++;
+      }
+      return removed;
     }
     case "ZREMRANGEBYRANK": {
       const z = store.zset(key);

@@ -65,7 +65,7 @@ type RawMeta = {
 type PeerEntry = {
   username: string;
   joinedAt: number;
-  status: { muted: boolean; away: boolean; deep: boolean; tint: string };
+  status: Peer["status"];
 };
 
 function parseMeta(id: string, raw: RawMeta | null, now: number): RoomMeta | null {
@@ -89,7 +89,7 @@ function parsePeerEntry(raw: unknown, fallbackJoinedAt: number): PeerEntry {
   const def = {
     username: "Anon",
     joinedAt: fallbackJoinedAt,
-    status: { muted: false, away: false, deep: false, tint: "" },
+    status: sanitizeStatus(undefined),
   };
   if (raw == null) return def;
   if (typeof raw === "object") {
@@ -113,19 +113,16 @@ function parsePeerEntry(raw: unknown, fallbackJoinedAt: number): PeerEntry {
   return { ...def, username: s || "Anon" };
 }
 
-// Split a WITHSCORES zrange result into live members and stale ones (no
-// heartbeat within PEER_TIMEOUT_MS). Liveness always comes from the scores —
-// never from zcard, which would count the stale.
-function splitLive(raw: (string | number)[], now: number) {
+// Filter a WITHSCORES result without writing back. A heartbeat may have
+// refreshed a stale score since ZRANGE. Only the seat decision purges it.
+function livePeers(raw: (string | number)[], now: number) {
   const live: { peerId: string; lastSeen: number }[] = [];
-  const stale: string[] = [];
   for (let i = 0; i < raw.length; i += 2) {
     const peerId = String(raw[i]);
     const lastSeen = Number(raw[i + 1]);
-    if (now - lastSeen > PEER_TIMEOUT_MS) stale.push(peerId);
-    else live.push({ peerId, lastSeen });
+    if (now - lastSeen <= PEER_TIMEOUT_MS) live.push({ peerId, lastSeen });
   }
-  return { live, stale };
+  return live;
 }
 
 function toPeers(
@@ -144,21 +141,13 @@ function toPeers(
   });
 }
 
-// Drop stale peers from the sorted set + names hash, then return the live ones.
 async function readPeers(id: string, now: number): Promise<Peer[]> {
   const r = redis();
   const raw = await r.zrange<(string | number)[]>(peersKey(id), 0, -1, {
     withScores: true,
   });
 
-  const { live, stale } = splitLive(raw, now);
-  if (stale.length) {
-    // Drop them from the presence set, but KEEP their names-hash entry: that
-    // entry is the seat claim, and deleting it would let anyone re-announce a
-    // briefly-absent member's peer id and be handed their token. The hash
-    // carries the room's TTL, so it cannot outlive the session.
-    await r.zrem(peersKey(id), ...stale);
-  }
+  const live = livePeers(raw, now);
   if (live.length === 0) return [];
 
   const names = (await r.hgetall<Record<string, unknown>>(namesKey(id))) ?? {};
@@ -243,7 +232,7 @@ async function rebuildFeed(r: Redis, now: number): Promise<FeedSnapshot> {
     publicRooms.forEach(({ meta }, i) => {
       const raw = (peersRes[i * 2] ?? []) as (string | number)[];
       const names = (peersRes[i * 2 + 1] ?? {}) as Record<string, unknown>;
-      const peers = toPeers(splitLive(raw, now).live, names);
+      const peers = toPeers(livePeers(raw, now), names);
       // Rooms with nobody (live) in them never show up in discovery.
       if (peers.length > 0) rooms.push(publicView(meta, peers));
     });
@@ -258,8 +247,8 @@ async function rebuildFeed(r: Redis, now: number): Promise<FeedSnapshot> {
 
 // The seat decision, atomically: purge stale seats FIRST (six silent-30s
 // entries must not block a live arrival — and purge-then-count in separate
-// requests is exactly the 7-in-a-room-of-6 race), then admit members always,
-// newcomers only below capacity, and refresh the room's TTLs. One EVALSHA
+// requests is exactly the 7-in-a-room-of-6 race), then admit live members
+// always and other arrivals only below capacity. One EVALSHA
 // (with automatic EVAL fallback), billed as one command.
 //
 // The purge frees the SEAT (the zset) but deliberately leaves the names-hash
@@ -268,23 +257,18 @@ async function rebuildFeed(r: Redis, now: number): Promise<FeedSnapshot> {
 // token. It expires with the room, and leaving deliberately releases it.
 //
 // KEYS: peers zset, names hash, meta hash.
-// ARGV: now(ms), timeout(ms), isMember("1"/"0"), capacity, peerId,
-//       entry JSON, ttl(s).
+// ARGV: now(ms), exclusive cutoff, capacity, peerId, entry JSON, ttl(s).
 const SEAT_LUA = `
-local cutoff = '(' .. (tonumber(ARGV[1]) - tonumber(ARGV[2]))
-local dead = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', cutoff)
-for i = 1, #dead do
-  redis.call('ZREM', KEYS[1], dead[i])
-end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
 local joined = 0
-if ARGV[3] == '1' or redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[4]) then
-  redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[5])
-  redis.call('HSET', KEYS[2], ARGV[5], ARGV[6])
+if redis.call('ZSCORE', KEYS[1], ARGV[4]) or redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[3]) then
+  redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[4])
+  redis.call('HSET', KEYS[2], ARGV[4], ARGV[5])
   joined = 1
 end
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[7]))
-redis.call('EXPIRE', KEYS[2], tonumber(ARGV[7]))
-redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]))
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[6]))
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[6]))
 return joined
 `;
 
@@ -295,14 +279,18 @@ async function takeSeat(
   roomId: string,
   peerId: string,
   entry: PeerEntry,
-  alreadyMember: boolean,
   now: number
 ): Promise<boolean> {
+  const cutoff = `(${now - PEER_TIMEOUT_MS}` as const;
   // Escape hatch while the script beds in: WLIS_SEAT_LUA=0 restores the
   // previous non-atomic two-step (which tolerates capacity overshoot).
   if (process.env.WLIS_SEAT_LUA === "0") {
-    const joined =
-      alreadyMember || (await r.zcard(peersKey(roomId))) < ROOM_CAPACITY;
+    const check = r.pipeline();
+    check.zremrangebyscore(peersKey(roomId), "-inf", cutoff);
+    check.zscore(peersKey(roomId), peerId);
+    check.zcard(peersKey(roomId));
+    const [, score, count] = await check.exec<[number, number | null, number]>();
+    const joined = score !== null || count < ROOM_CAPACITY;
     const p = r.pipeline();
     if (joined) {
       p.zadd(peersKey(roomId), { score: now, member: peerId });
@@ -320,8 +308,7 @@ async function takeSeat(
     [peersKey(roomId), namesKey(roomId), metaKey(roomId)],
     [
       String(now),
-      String(PEER_TIMEOUT_MS),
-      alreadyMember ? "1" : "0",
+      cutoff,
       String(ROOM_CAPACITY),
       peerId,
       JSON.stringify(entry),
@@ -444,10 +431,9 @@ export const redisBackend: StoreBackend = {
     if (guard && meta.visibility === "public" && !guard.callerVerified) {
       return { peers: [], room: meta, joined: false, refused: "verification" as const };
     }
-    const alreadyMember = existingRaw !== null && existingRaw !== undefined;
+    const claimed = existingRaw !== null && existingRaw !== undefined;
     // Defends the CLAIM, not just a live seat. Gating on liveness would mean
-    // that anyone who lets a member's presence lapse for 30s — by waiting, or
-    // by forcing the stale purge with one unauthenticated room lookup — can
+    // that anyone who lets a member's presence lapse for 30s can
     // announce that member's id, be seated, and be handed the member's token,
     // which is then permanent. A caller who legitimately holds the id and lost
     // its token recovers by taking a fresh one: the client answers "taken" by
@@ -455,19 +441,19 @@ export const redisBackend: StoreBackend = {
     //
     // The names entry is the claim and carries the room's TTL, so it cannot
     // outlive the session; leaving deliberately (DELETE) releases it.
-    if (alreadyMember && guard && !guard.peerTokenValid) {
+    if (claimed && guard && !guard.peerTokenValid) {
       return { peers: [], room: meta, joined: false, refused: "taken" as const };
     }
 
     const prev = parsePeerEntry(existingRaw, now);
     const entry: PeerEntry = {
       username: sanitizeUsername(input.username),
-      joinedAt: alreadyMember ? prev.joinedAt : now,
+      joinedAt: claimed ? prev.joinedAt : now,
       status: sanitizeStatus(input.status),
     };
 
     // 2: the seat decision — atomic in Lua (with a two-step escape hatch).
-    const joined = await takeSeat(r, roomId, peerId, entry, alreadyMember, now);
+    const joined = await takeSeat(r, roomId, peerId, entry, now);
 
     // 3: the roster we return (the Lua purge already ran, so no prune here).
     const rosterPipe = r.pipeline();
@@ -476,7 +462,7 @@ export const redisBackend: StoreBackend = {
     const [rawZ, names] = await rosterPipe.exec<
       [(string | number)[], Record<string, unknown> | null]
     >();
-    const peers = toPeers(splitLive(rawZ ?? [], now).live, names ?? {});
+    const peers = toPeers(livePeers(rawZ ?? [], now), names ?? {});
     return { peers, room: meta, joined };
   },
 

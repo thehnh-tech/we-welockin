@@ -1,6 +1,7 @@
 // Per-peer live status, broadcast with each heartbeat.
 export type PeerStatus = {
   muted: boolean;
+  camOff?: boolean; // older clients do not announce their camera state
   away: boolean;
   deep: boolean; // Deep Focus engaged
   tint: string; // chosen avatar tint key ("" = automatic)

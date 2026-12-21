@@ -207,6 +207,19 @@ describe.each(backends)("StoreBackend contract: $name", ({ backend }) => {
         });
         expect(second?.peers[0].joinedAt).toBe(first?.peers[0].joinedAt);
       });
+
+      it("relays explicit camera toggles and tolerates older clients", async () => {
+        const peer = { roomId: room.id, peerId: "a", username: "A" };
+        const camera = async () => (await store().listPeers(room.id))[0].status.camOff;
+        await store().announce(peer);
+        expect(await camera()).toBeUndefined();
+        for (const camOff of [true, false]) {
+          await store().announce({ ...peer, status: { camOff } });
+          expect(await camera()).toBe(camOff);
+        }
+        await store().announce({ ...peer, status: JSON.parse('{"camOff":"true"}') });
+        expect(await camera()).toBeUndefined();
+      });
     });
 
     describe("guards", () => {
@@ -342,6 +355,39 @@ describe.each(backends)("StoreBackend contract: $name", ({ backend }) => {
     });
 
     describe("capacity", () => {
+      it("keeps a sleeping member's id reserved without promising a seventh seat", async () => {
+        const idle = { roomId: room.id, peerId: "idle", username: "Idle" };
+        const owner = { callerVerified: false, peerTokenValid: true };
+        await store().announce(idle, owner);
+        const realNow = Date.now();
+        vi.setSystemTime(realNow + PEER_TIMEOUT_MS + 5_000);
+        try {
+          expect(await store().listPeers(room.id)).toHaveLength(0);
+          for (let i = 0; i < ROOM_CAPACITY; i++) {
+            const res = await store().announce({
+              roomId: room.id,
+              peerId: `p${i}`,
+              username: `U${i}`,
+            });
+            expect(res?.joined).toBe(true);
+          }
+          const back = await store().announce(idle, owner);
+          expect(back?.joined).toBe(false);
+          expect(back?.peers).toHaveLength(ROOM_CAPACITY);
+          expect(back?.peers.map((p) => p.peerId)).not.toContain("idle");
+
+          await store().removePeer(room.id, "p0");
+          const other = await store().announce(idle, {
+            callerVerified: false,
+            peerTokenValid: false,
+          });
+          expect(other?.refused).toBe("taken");
+          expect((await store().announce(idle, owner))?.joined).toBe(true);
+        } finally {
+          vi.setSystemTime(realNow);
+        }
+      });
+
       it("seats exactly ROOM_CAPACITY and refuses the next", async () => {
         for (let i = 0; i < ROOM_CAPACITY; i++) {
           const res = await store().announce({

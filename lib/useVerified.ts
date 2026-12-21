@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ANNOUNCE_TIMEOUT_MS } from "./constants";
 
 // Reads the university-verification cookie's status through the API (the
 // cookie itself is httpOnly, so the client can only ask). Purely for UI: the
@@ -34,9 +35,13 @@ export function useVerified(enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ANNOUNCE_TIMEOUT_MS);
     (async () => {
       try {
-        const res = await fetch("/api/verify/status", { cache: "no-store" });
+        const res = await fetch("/api/verify/status", {
+          cache: "no-store", signal: controller.signal,
+        });
         const data = await res.json();
         if (!alive) return;
         setState({
@@ -50,10 +55,14 @@ export function useVerified(enabled = true) {
         // Offline or a server hiccup: treat as unverified rather than
         // leaving the UI stuck on a spinner.
         if (alive) setState(UNVERIFIED);
+      } finally {
+        clearTimeout(timer);
       }
     })();
     return () => {
       alive = false;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [enabled]);
 

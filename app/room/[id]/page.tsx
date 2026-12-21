@@ -23,15 +23,18 @@ import BlockerBanner from "@/components/BlockerBanner";
 import { useRoomMeta } from "./hooks/useRoomMeta";
 import { useLocalMedia } from "./hooks/useLocalMedia";
 import { usePeerMesh, type PeerStatus } from "./hooks/usePeerMesh";
+import type { Refusal } from "./hooks/presence";
+import { ROOM_FULL_RETRY_MS } from "@/lib/constants";
 import { useAway } from "./hooks/useAway";
 import { useSpeaking } from "./hooks/useSpeaking";
 import { useFocusRecorder } from "./hooks/useFocusRecorder";
 import { useDeviceGuard } from "./hooks/useDeviceGuard";
 
 export default function RoomPage() {
+  const { id } = useParams<{ id: string }>();
   return (
     <Suspense fallback={null}>
-      <RoomInner />
+      <RoomInner key={id} roomId={id} />
     </Suspense>
   );
 }
@@ -69,9 +72,7 @@ function ControlPill({
   );
 }
 
-function RoomInner() {
-  const params = useParams<{ id: string }>();
-  const roomId = params.id;
+function RoomInner({ roomId }: { roomId: string }) {
   const router = useRouter();
 
   const [pseudo, setPseudoState] = useState<string | null>(null);
@@ -94,8 +95,8 @@ function RoomInner() {
     setPseudoState(p);
   }, [router]);
 
-  const { room, roomError } = useRoomMeta(roomId);
-
+  const { room, roomError, retryRoom } = useRoomMeta(roomId);
+  const [blockedReason, setBlockedReason] = useState<Refusal | null>(null);
   // One live session per device: probe other tabs before touching the camera.
   const { ready: deviceReady, blocked } = useDeviceGuard(roomId);
 
@@ -106,22 +107,43 @@ function RoomInner() {
   const needsVerification =
     room?.visibility === "public" && verify.loaded && !verify.verified;
 
-  const { localStream, mediaError, muted, camOff, toggleMute, toggleCam } =
-    useLocalMedia(
-      !!pseudo && !!room && deviceReady && !blocked && !needsVerification
-    );
+  const full =
+    blockedReason === "full" ||
+    (!blockedReason && !!room && (room.peerCount ?? 0) >= (room.capacity ?? ROOM_CAPACITY));
+
+  // A hard refresh can leave a seat behind for up to one presence TTL.
+  // Wait with capture off and recheck the room before opening devices.
+  useEffect(() => {
+    if (!full || blocked || needsVerification) return;
+    const retry = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", retry);
+      retryRoom();
+      setBlockedReason(null);
+    };
+    const timer = setTimeout(() => {
+      if (document.hidden) document.addEventListener("visibilitychange", retry);
+      else retry();
+    }, ROOM_FULL_RETRY_MS);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [full, blocked, needsVerification, retryRoom]);
+
+  const canCapture =
+    !!pseudo &&
+    !!room &&
+    deviceReady &&
+    !blocked &&
+    !blockedReason &&
+    !full &&
+    (room.visibility === "private" || (verify.loaded && verify.verified));
+  const { localStream, mediaError, muted, camOff, toggleMute, toggleCam, retryMedia } =
+    useLocalMedia(canCapture, deep, roomId);
 
   const away = useAway();
   const effectiveMuted = muted || deep;
-
-  // Deep Focus force-mutes the mic on top of the user's own mute choice; the
-  // mic button is disabled while deep, so this effect owns the combined state.
-  useEffect(() => {
-    if (!localStream) return;
-    for (const t of localStream.getAudioTracks()) {
-      t.enabled = !effectiveMuted;
-    }
-  }, [localStream, effectiveMuted]);
 
   // Live status, read by the mesh at each heartbeat (updated in the effect
   // below so the mesh never needs to re-run on a status change).
@@ -138,17 +160,18 @@ function RoomInner() {
     remotes,
     roster,
     banner,
-    blockedReason,
+    canRepair,
+    repair,
     dismissWarning,
     refreshStatus,
-  } = usePeerMesh({ roomId, pseudo, room, localStream, statusRef });
+  } = usePeerMesh({ roomId, pseudo, localStream, statusRef, onRefused: setBlockedReason });
 
   // Push status changes immediately instead of waiting for the heartbeat.
   useEffect(() => {
-    statusRef.current = { muted: effectiveMuted, away, deep, tint: prefs.tint };
+    statusRef.current = { muted: effectiveMuted, camOff, away, deep, tint: prefs.tint };
     refreshStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveMuted, away, deep, prefs.tint]);
+  }, [effectiveMuted, camOff, away, deep, prefs.tint]);
 
   useFocusRecorder(connected);
 
@@ -156,7 +179,7 @@ function RoomInner() {
   const speakingStreams = useMemo(() => {
     const m = new Map<string, MediaStream>();
     if (localStream) m.set("self", localStream);
-    for (const [peerId, info] of remotes) m.set(peerId, info.stream);
+    for (const [peerId, stream] of remotes) m.set(peerId, stream);
     return m;
   }, [localStream, remotes]);
   const speaking = useSpeaking(speakingStreams, !deep);
@@ -301,14 +324,15 @@ function RoomInner() {
             </p>
           </div>
           <VerifyUniversity
-            onVerified={(v) =>
+            onVerified={(v) => {
+              setBlockedReason(null);
               setVerify({
                 loaded: true,
                 verified: true,
                 institution: v.institution,
                 domain: v.domain,
-              })
-            }
+              });
+            }}
           />
           <button
             onClick={() => router.push("/")}
@@ -321,7 +345,7 @@ function RoomInner() {
     );
   }
 
-  if (blockedReason === "full") {
+  if (full) {
     return (
       <main className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-sm rounded-[20px] border border-hairline bg-surface p-8 text-center shadow-md animate-wl-rise">
@@ -330,11 +354,15 @@ function RoomInner() {
           </p>
           <p className="mb-5 text-sm text-text2">
             A room seats {ROOM_CAPACITY} people — video stays sharp only while
-            everyone fits. Try again in a bit, or start your own.
+            everyone fits. Your camera and mic are off. We’ll retry automatically
+            in a moment while this tab is open.
           </p>
           <div className="flex justify-center gap-2">
             <button
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                retryRoom();
+                setBlockedReason(null);
+              }}
               className="wl-lift rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-surface"
             >
               Try again
@@ -351,11 +379,23 @@ function RoomInner() {
     );
   }
 
-  if (roomError) {
+  if (roomError || blockedReason === "ended" || blockedReason === "invalid") {
     return (
       <main className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-sm rounded-[20px] border border-hairline bg-surface p-8 text-center shadow-md animate-wl-rise">
-          <p className="mb-5 text-[15px] font-medium text-ink">{roomError}</p>
+          <p role="alert" className="mb-5 text-[15px] font-medium text-ink">
+            {roomError ?? (blockedReason === "ended"
+              ? "This study session has ended. Start a new room to keep going."
+              : "Unable to join. Check the invite link and try again.")}
+          </p>
+          {roomError && (
+            <button
+              onClick={retryRoom}
+              className="wl-lift mb-2 w-full rounded-full bg-ink py-2.5 text-sm font-semibold text-surface"
+            >
+              Try again
+            </button>
+          )}
           <button
             onClick={() => router.push("/")}
             className="wl-lift rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-surface"
@@ -374,7 +414,7 @@ function RoomInner() {
           <p className="mb-5 text-[15px] font-medium text-ink">{mediaError}</p>
           <div className="flex justify-center gap-2">
             <button
-              onClick={() => window.location.reload()}
+              onClick={retryMedia}
               className="wl-lift rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-surface"
             >
               Try again
@@ -389,6 +429,16 @@ function RoomInner() {
         </div>
       </main>
     );
+  }
+
+  let connectionLabel = "Joining the room…";
+  if (canCapture && !localStream) connectionLabel = "Waiting for your camera and microphone…";
+  if (myPeerId && !connected) connectionLabel = "Reconnecting to the room…";
+  if (connected) {
+    connectionLabel = deep
+      ? "Deep Focus — everyone's muted, including you"
+      : "Locked in — stay until the timer ends";
+    if (remotes.size < roster.length - 1) connectionLabel = "Connecting audio and video…";
   }
 
   return (
@@ -530,25 +580,35 @@ function RoomInner() {
             role="status"
             className="mx-auto mt-4 flex max-w-xl items-center justify-between gap-3 rounded-[14px] border border-hairline bg-dangertint px-4 py-2.5 text-sm font-medium text-danger shadow-md animate-wl-toast"
           >
-            <span>{banner}</span>
-            <button
-              onClick={dismissWarning}
-              aria-label="Dismiss warning"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-sunken"
-            >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
-            </button>
+            <span className="min-w-0 break-words">{banner}</span>
+            {canRepair && (
+              <>
+                <button
+                  onClick={repair}
+                  className="shrink-0 rounded-full border border-current px-3 py-1 text-xs font-semibold"
+                >
+                  Reconnect
+                </button>
+                <button
+                  onClick={dismissWarning}
+                  aria-label="Dismiss warning"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-sunken"
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -565,9 +625,17 @@ function RoomInner() {
             />
           )}
           <div className="mt-3 text-[13.5px] text-text2">
-            {deep
-              ? "Deep Focus — everyone's muted, including you"
-              : "Locked in — stay until the timer ends"}
+            {connectionLabel}
+            {connected && roster.length > 1 && !banner && (
+              <button
+                type="button"
+                className="ml-2 text-xs font-semibold underline underline-offset-2 hover:text-ink"
+                title="Reconnect audio and video without reloading this room"
+                onClick={repair}
+              >
+                Reconnect
+              </button>
+            )}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
@@ -667,22 +735,24 @@ function RoomInner() {
             isLocal
             compact={focusMode}
             speaking={speaking.has("self") && !effectiveMuted}
+            camOff={camOff}
             micOff={effectiveMuted}
             deepBadge={deep}
           />
-          {remotesList.map(([peerId, info]) => {
+          {remotesList.map(([peerId, stream]) => {
             const entry = rosterById.get(peerId);
             const st = entry?.status;
             const remoteMicOff = !!(st?.muted || st?.deep);
             return (
               <VideoTile
                 key={peerId}
-                stream={info.stream}
-                username={info.username}
+                stream={stream}
+                username={entry?.username ?? "Anon"}
                 tintKey={st?.tint}
                 muted={deep}
                 compact={focusMode}
                 speaking={speaking.has(peerId) && !remoteMicOff && !deep}
+                camOff={st?.camOff}
                 micOff={remoteMicOff}
                 dimmed={!!st?.away}
               />

@@ -64,10 +64,12 @@ export function peerErrorMessage(type: string | undefined): string | null {
     case "socket-closed":
       return "Connection lost. Retrying…";
     case "server-error":
+      return "The call service is unavailable. Retrying…";
+    case "invalid-key":
     case "ssl-unavailable":
       return "The service is briefly unavailable. Try again in a moment.";
     case "unavailable-id":
-      return "Connection hiccup. Reload the page.";
+      return "Rejoining the call with a new connection…";
     case "webrtc":
       return "The video connection failed. Check your internet.";
     default:

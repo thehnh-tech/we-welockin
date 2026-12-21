@@ -29,7 +29,7 @@ Video study rooms with a shared focus timer. Next.js + WebRTC mesh via PeerJS.
 - **Video** uses [PeerJS](https://peerjs.com/) with a mesh topology (each peer
   calls every other peer). PeerJS's free public cloud handles signaling, so the
   app stays fully serverless-friendly on Vercel.
-- **Peer presence** is announced every 4s via simple REST endpoints — no
+- **Peer presence** is normally announced every 10s via simple REST endpoints — no
   WebSocket server needed. The heartbeat carries presence only; a room's
   identity is fixed at creation and read from the store.
 
@@ -99,7 +99,7 @@ backends, selected automatically at startup (**Redis > MongoDB > memory**):
   Schema (prefix `wlis:`): `room:{id}` hash (metadata, TTL), `room:{id}:peers`
   sorted set `peerId -> lastSeen` (TTL), `room:{id}:names` hash, and a global
   `rooms` sorted set for discovery. Stale peers are dropped lazily on each read
-  (older than 30s); abandoned rooms expire via key TTL.
+  (older than 30s). Admission purges those seats atomically. Abandoned rooms expire via key TTL.
 - **MongoDB** (`mongo.ts`) — used when `MONGODB_URI` is set (and Redis is
   not). `rooms` + `room_peers` collections with TTL indexes; same semantics as
   the Redis backend. Handy because MongoDB is required for the verification
@@ -153,6 +153,44 @@ a `Permissions-Policy` confining camera/mic to this origin, `nosniff`,
 `strict-origin-when-cross-origin` so a room URL never leaks in a `Referer`,
 and `no-store` on the API) are set in `next.config.mjs`.
 
+## Troubleshooting calls on Vercel
+
+A working camera preview only confirms local capture. The room API confirms
+membership, PeerJS negotiates calls, and each browser receives and plays the
+other participants’ audio and video. Check these stages separately.
+
+| Symptom | What to check |
+|---|---|
+| Room won't open or membership keeps dropping | Check `GET /api/health`. On Vercel expect `redis` or `mongo` with `degraded: false`. Confirm the shared store and `AUTH_SECRET` are configured for this deployment. |
+| Room service is unavailable | Look for `[rooms] service unavailable` in function logs. The operation and backend identify the failing stage. A 503 triggers retries. A 429 observes the server cooldown. |
+| Participants are listed but one call never starts | Check that both browsers can reach the PeerJS broker. Test from separate networks and check TURN relay candidates in browser WebRTC diagnostics. |
+| One participant loses audio or video | Inspect the affected inbound RTP counters. The browser retries that link after sustained loss, allowing a short disconnect to recover first. Use **Reconnect** to retry manually. |
+| Video plays without sound | Check mic and Deep Focus state, then select **Enable sound** if the browser blocked autoplay. |
+| Capture stops | Check permissions and whether another app holds the device. Transient interruptions get two retries. A permission denial requires user action. |
+
+A normal departure sends a signed keepalive DELETE. After an abrupt exit
+the old seat can remain for 30 seconds. A full room checks again automatically
+with capture off. A refresh in the same tab restores mic and camera choices
+when session storage is available.
+
+### Regression checks
+
+Run `npm test`, `npm run typecheck`, `npm run lint` and `npm run build`.
+The store tests use a real MongoDB binary and an Upstash fixture by default.
+For a browser check, use three independent browser profiles with permission
+to capture audio and video.
+
+1. Join the same private room. Verify each participant sees and hears the
+   other two. Check that decoded frames and audio samples increase in both
+   directions on each connection.
+2. Mute the mic and turn off the camera, reload, then confirm both stay off.
+   Re-enable them and make sure the old participant disappears.
+3. Interrupt one connection. Check that the other connection stays live
+   while the affected one recovers. Repeat with only one video sender paused.
+4. Verify that a temporary 503 recovers without reloading. Test a browser
+   that blocks autoplay and confirm a click restores sound. Check Deep Focus
+   still mutes outgoing and incoming audio.
+
 ## Limits
 
 - Mesh WebRTC tops out around 5-6 participants, which is why `ROOM_CAPACITY`
@@ -165,5 +203,6 @@ and `no-store` on the API) are set in `next.config.mjs`.
 - Some users behind symmetric NATs (corporate/cellular) fail to connect with
   STUN alone. Set `NEXT_PUBLIC_TURN_URL/USERNAME/CREDENTIAL` to add a TURN
   server — free credentials at the
-  [Open Relay Project](https://www.metered.ca/tools/openrelay/). The room shows
-  a hint banner if others are present but no media connection establishes.
+  [Open Relay Project](https://www.metered.ca/tools/openrelay/). These public
+  variables are bundled at build time. Redeploy after changing them and
+  confirm a relay candidate pair actually connects on a restricted network.

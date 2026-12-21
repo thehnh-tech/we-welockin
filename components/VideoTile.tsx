@@ -12,6 +12,7 @@ type Props = {
   isLocal?: boolean;
   speaking?: boolean;
   micOff?: boolean;
+  camOff?: boolean;
   deepBadge?: boolean;
   dimmed?: boolean; // away
   compact?: boolean; // focus-mode grid
@@ -26,53 +27,119 @@ export default function VideoTile({
   isLocal = false,
   speaking = false,
   micOff = false,
+  camOff = false,
   deepBadge = false,
   dimmed = false,
   compact = false,
 }: Props) {
   const ref = useRef<HTMLVideoElement>(null);
-  // Bumped on track mute/unmute/ended so `hasVideo` (derived below) is
-  // recomputed — a remote peer toggling their camera only surfaces through
-  // these events, never through a prop change.
+  const retry = useRef<() => void>(() => {});
+  const [blocked, setBlocked] = useState<"sound" | "play" | null>(null);
   const [, bump] = useState(0);
 
   useEffect(() => {
-    if (ref.current && stream) {
-      if (ref.current.srcObject !== stream) {
-        ref.current.srcObject = stream;
-      }
-    }
-  }, [stream]);
-
-  useEffect(() => {
-    if (!stream) return;
-    const rerender = () => bump((n) => n + 1);
-    const tracks = stream.getVideoTracks();
-    for (const t of tracks) {
-      t.addEventListener("mute", rerender);
-      t.addEventListener("unmute", rerender);
-      t.addEventListener("ended", rerender);
-    }
-    stream.addEventListener("addtrack", rerender);
-    stream.addEventListener("removetrack", rerender);
+    const video = ref.current;
+    if (!video || !stream) return;
+    video.srcObject = stream;
     return () => {
-      for (const t of tracks) {
-        t.removeEventListener("mute", rerender);
-        t.removeEventListener("unmute", rerender);
-        t.removeEventListener("ended", rerender);
-      }
-      stream.removeEventListener("addtrack", rerender);
-      stream.removeEventListener("removetrack", rerender);
+      video.srcObject = null;
     };
   }, [stream]);
 
-  // `enabled` covers the local case (we flip it when toggling our own camera);
-  // `!muted` covers the remote case (the receiver's track goes muted when the
-  // sender disables theirs, while `enabled` stays true).
-  const hasVideo =
-    stream
-      ?.getVideoTracks()
-      .some((t) => t.enabled && !t.muted && t.readyState === "live") ?? false;
+  useEffect(() => {
+    const video = ref.current;
+    if (!video || !stream) return;
+
+    // Browsers may reject autoplay after a refresh or on leaving Deep Focus.
+    // Keep the picture playing and ask for a gesture to enable audio.
+    let attempt = 0;
+    let soundBlocked = false;
+    async function play(player: HTMLVideoElement) {
+      const current = ++attempt;
+      player.muted = muted || soundBlocked;
+      try {
+        await player.play();
+        if (attempt === current) setBlocked(soundBlocked ? "sound" : null);
+      } catch (error) {
+        if (attempt !== current) return;
+        if (!muted && !soundBlocked && (error as DOMException)?.name === "NotAllowedError") {
+          soundBlocked = true;
+          setBlocked("sound");
+          void play(player);
+        } else {
+          setBlocked("play");
+        }
+      }
+    }
+
+    let retriedPause = false;
+    retry.current = () => {
+      soundBlocked = false;
+      retriedPause = false;
+      void play(video);
+    };
+    const resume = () => {
+      if (!document.hidden && video.paused) void play(video);
+    };
+    // A browser can pause an already-playing video when audio arrives.
+    // Retry once, then leave control to the user to avoid a pause/play loop.
+    const onPause = () => {
+      if (document.hidden || !video.paused) return;
+      if (retriedPause) setBlocked("play");
+      else {
+        retriedPause = true;
+        void play(video);
+      }
+    };
+    const update = () => {
+      bump((n) => n + 1);
+      resume();
+    };
+    let tracks: MediaStreamTrack[] = [];
+    const detachTracks = () => {
+      for (const track of tracks) {
+        track.removeEventListener("mute", update);
+        track.removeEventListener("unmute", update);
+        track.removeEventListener("ended", update);
+      }
+    };
+    // PeerJS may deliver audio first, then add video to the same MediaStream.
+    const bindTracks = () => {
+      detachTracks();
+      tracks = stream.getTracks();
+      for (const track of tracks) {
+        track.addEventListener("mute", update);
+        track.addEventListener("unmute", update);
+        track.addEventListener("ended", update);
+      }
+    };
+    const changed = () => {
+      bindTracks();
+      update();
+    };
+    bindTracks();
+    stream.addEventListener("addtrack", changed);
+    stream.addEventListener("removetrack", changed);
+    video.addEventListener("pause", onPause);
+    document.addEventListener("visibilitychange", resume);
+    void play(video);
+
+    return () => {
+      attempt++;
+      retry.current = () => {};
+      detachTracks();
+      stream.removeEventListener("addtrack", changed);
+      stream.removeEventListener("removetrack", changed);
+      video.removeEventListener("pause", onPause);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [stream, muted]);
+
+  // Disabling the sender's camera may yield black frames rather than a
+  // "mute" event on the receiver. Respect the explicit presence status too.
+  const hasVideo = !camOff && stream?.getVideoTracks().some(
+    (track) => !track.muted && track.readyState === "live"
+  );
 
   const showEq = speaking && !micOff;
 
@@ -101,6 +168,17 @@ export default function VideoTile({
             rounded="50%"
           />
         </div>
+      )}
+
+      {stream && blocked && !(muted && blocked === "sound") && (
+        <button
+          type="button"
+          onClick={() => retry.current()}
+          aria-label={blocked === "sound" ? `Enable sound for ${username}` : `Play media for ${username}`}
+          className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-ink px-3 py-2 text-xs font-semibold text-surface shadow-md"
+        >
+          {blocked === "sound" ? "Enable sound" : "Retry playback"}
+        </button>
       )}
 
       {/* Top-left: Deep Focus badge (own tile). */}

@@ -1,3 +1,5 @@
+import type { PeerStatus } from "./types";
+
 // Shared constants + input sanitization used by every store backend, so the
 // in-memory and Redis paths enforce identical limits and clamps.
 
@@ -58,15 +60,11 @@ const TINT_KEYS = new Set([
   "sarcelle",
 ]);
 
-export function sanitizeStatus(status: unknown): {
-  muted: boolean;
-  away: boolean;
-  deep: boolean;
-  tint: string;
-} {
+export function sanitizeStatus(status: unknown): PeerStatus {
   const s = (status ?? {}) as Record<string, unknown>;
   return {
     muted: s.muted === true,
+    ...(typeof s.camOff === "boolean" ? { camOff: s.camOff } : {}),
     away: s.away === true,
     deep: s.deep === true,
     tint: typeof s.tint === "string" && TINT_KEYS.has(s.tint) ? s.tint : "",
