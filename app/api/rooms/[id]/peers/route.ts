@@ -10,6 +10,7 @@ import { ROOM_CAPACITY, sanitizeRoomId } from "@/lib/store/sanitize";
 import type { PeerStatus } from "@/lib/store/types";
 import { VERIFIED_COOKIE, verifyVerifiedToken } from "@/lib/verify/token";
 import { signPeerToken, verifyPeerToken } from "@/lib/verify/peerToken";
+import { managedTurnEnabled } from "@/lib/turn";
 import {
   clientIp,
   crossSiteRejected,
@@ -127,7 +128,7 @@ async function announcePeer(req: NextRequest, roomId: string) {
   }
 
   return NextResponse.json(
-    { peers, room, peerToken: signPeerToken(roomId, peerId) },
+    { peers, room, peerToken: signPeerToken(roomId, peerId), managedTurn: managedTurnEnabled() },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

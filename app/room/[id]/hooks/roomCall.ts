@@ -1,9 +1,15 @@
 export type RoomSignal = { id: string; type: "offer" | "answer"; sdp: string };
 export type RoomSignalRequest = {
   type: "offer" | "answer" | "poll";
-  id?: string;
+  id: string;
   sdp?: string;
 };
+
+export class SignalResponseError extends Error {
+  constructor(readonly status: number) {
+    super("Room signaling unavailable");
+  }
+}
 
 type Options = {
   myId: string;
@@ -29,6 +35,7 @@ export function startRoomCall(opts: Options) {
   let closed = false;
   let finishWait: (() => void) | undefined;
   let streamless: MediaStream | undefined;
+  let publishedCandidates = false;
   const deadline = setTimeout(
     () => fail("The room server could not complete the call setup in time."),
     NEGOTIATION_MS
@@ -88,10 +95,11 @@ export function startRoomCall(opts: Options) {
     for (let attempt = 0; !closed; attempt++) {
       try {
         return await signal(body);
-      } catch {
+      } catch (error) {
         if (closed) break;
         if (attempt >= 2) {
-          fail("Could not exchange call details with the room server.");
+          const status = error instanceof SignalResponseError ? ` (HTTP ${error.status})` : "";
+          fail(`Could not exchange call details with the room server${status}.`);
           break;
         }
         await wait(POLL_MS);
@@ -111,6 +119,7 @@ export function startRoomCall(opts: Options) {
     if (closed) return;
     const sdp = pc.localDescription?.sdp;
     if (!sdp) return fail("Your browser could not prepare the media connection.");
+    publishedCandidates = /^a=candidate:/m.test(sdp);
     await exchange({ type, id, sdp });
   }
 
@@ -127,6 +136,12 @@ export function startRoomCall(opts: Options) {
         await pc.setRemoteDescription({ type, sdp: remote.sdp });
         if (!closed && !caller) await publish("answer");
         clearTimeout(deadline);
+        // No trickle ICE in this path. If neither description included a
+        // candidate, neither browser has an address to try. A candidate on
+        // just one side can still work through a peer-reflexive route.
+        if (!closed && !publishedCandidates && !/^a=candidate:/m.test(remote.sdp)) {
+          fail("No direct connection or TURN relay was available.");
+        }
         return;
       }
       await wait(POLL_MS);

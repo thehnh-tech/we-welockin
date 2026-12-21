@@ -31,7 +31,7 @@ async function send(peerId: string, to: string, data: object = {}, origin = "htt
     method: "POST",
     headers: { "content-type": "application/json", host: "example.org", origin },
     body: JSON.stringify({
-      peerId, peerToken: signPeerToken(roomId, peerId), to, type: "poll", ...data,
+      peerId, peerToken: signPeerToken(roomId, peerId), to, type: "poll", id: offer.id, ...data,
     }),
   });
   const response = await POST(req, { params: Promise.resolve({ id: roomId }) });
@@ -40,7 +40,7 @@ async function send(peerId: string, to: string, data: object = {}, origin = "htt
 }
 
 describe("room signaling", () => {
-  it("exchanges offers and answers using the other seat's latest slot", async () => {
+  it("exchanges offers and answers for the requested attempt only", async () => {
     expect(await (await send(alice, bob, offer)).json()).toEqual({ ok: true });
     expect(await (await send(alice, bob)).json()).toEqual({ signal: null });
     expect(await (await send(bob, alice)).json()).toEqual({ signal: offer });
@@ -48,9 +48,21 @@ describe("room signaling", () => {
     expect((await send(bob, alice, answer)).status).toBe(200);
     expect(await (await send(alice, bob)).json()).toEqual({ signal: answer });
     expect(await (await send(bob, alice)).json()).toEqual({ signal: offer });
-    const next = { ...offer, id: randomUUID() };
-    await send(alice, bob, next);
-    expect(await (await send(bob, alice)).json()).toEqual({ signal: next });
+    const next = { ...offer, id: randomUUID(), sdp: "v=0\r\ns=retry\r\n" };
+    const poll = { id: next.id };
+    expect(await (await send(bob, alice, poll)).json()).toEqual({ signal: null });
+    expect((await send(alice, bob, next)).status).toBe(200);
+    // The previous attempt's POST finishes late on another instance.
+    expect((await send(alice, bob, offer)).status).toBe(200);
+    expect(await (await send(bob, alice, poll)).json()).toEqual({ signal: next });
+    expect(await (await send(alice, bob, poll)).json()).toEqual({ signal: null });
+  });
+
+  it("rejects polls without a valid attempt id", async () => {
+    const wrongVersion = "afc8cdbd-666d-5e0b-921a-fce3bafb885e";
+    for (const id of [undefined, null, 1, "stale", wrongVersion]) {
+      expect((await send(bob, alice, { id })).status).toBe(400);
+    }
   });
 
   it("checks the site, the seat's proof and both live memberships", async () => {

@@ -7,7 +7,7 @@ const seated = () => Response.json({ peerToken: "proof", peers: [{ peerId: "a" }
 function join() {
   const status = { muted: false, away: false, deep: false, tint: "" };
   const handlers = {
-    onRoster: vi.fn(), onWarning: vi.fn(), onRefused: vi.fn(), onTaken: vi.fn(),
+    onRoster: vi.fn(), onRelay: vi.fn(), onWarning: vi.fn(), onRefused: vi.fn(), onTaken: vi.fn(),
   };
   const session = startPresence({
     roomId: "room", peerId: "a", username: "Alice", status: () => status, ...handlers,
@@ -25,6 +25,68 @@ afterEach(() => {
 });
 
 describe("room heartbeats", () => {
+  const pair = () => Response.json({
+    peerToken: "proof", peers: [{ peerId: "a" }, { peerId: "b" }], managedTurn: true,
+  });
+  const iceServers = [{ urls: ["turns:example.org:443"], username: "temp", credential: "example" }];
+
+  it("refreshes the roster immediately when a signal targets a seat replaced by a reload", async () => {
+    const s = join();
+    await vi.advanceTimersByTimeAsync(0);
+    request.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    await expect(s.signal("old", { type: "poll", id: crypto.randomUUID() }))
+      .rejects.toMatchObject({ status: 409 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.onRoster).toHaveBeenCalledTimes(2);
+    expect(request.mock.lastCall?.[0]).toBe("/api/rooms/room/peers");
+    s.dispose();
+  });
+
+  it("prepares one relay for all calls after admission and before the first dial", async () => {
+    request.mockImplementation(async (url) =>
+      String(url).endsWith("/turn") ? Response.json({ iceServers }) : pair()
+    );
+    const s = join();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(s.onRelay).toHaveBeenCalledExactlyOnceWith(iceServers);
+    expect(s.onRelay.mock.invocationCallOrder[0]).toBeLessThan(s.onRoster.mock.invocationCallOrder[0]);
+    expect(request.mock.calls[1]).toEqual(["/api/rooms/room/turn", expect.objectContaining({
+      method: "POST", cache: "no-store", body: JSON.stringify({ peerId: "a", peerToken: "proof" }),
+    })]);
+    expect(request.mock.calls.every(([, init]) => !String(init?.body).includes("credential"))).toBe(true);
+    s.dispose();
+  });
+
+  it("keeps presence alive and recovers a failed credential service without a reload", async () => {
+    let attempts = 0;
+    request.mockImplementation(async (url) => {
+      if (!String(url).endsWith("/turn")) return pair();
+      return attempts++ ? Response.json({ iceServers }) : new Response(null, { status: 503 });
+    });
+    const s = join();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(s.onRelay).toHaveBeenCalledExactlyOnceWith(null);
+    expect(s.onRoster).toHaveBeenCalled();
+    expect(s.onWarning).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s.onRelay).toHaveBeenLastCalledWith(iceServers);
+    s.dispose();
+  });
+
+  it("cancels relay preparation if the tab closes during the request", async () => {
+    request.mockResolvedValueOnce(pair()).mockImplementationOnce((_, init) =>
+      new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error())))
+    );
+    const s = join();
+    await vi.advanceTimersByTimeAsync(1);
+    s.dispose();
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s.onRelay).not.toHaveBeenCalled();
+    expect(s.onRoster).not.toHaveBeenCalled();
+    expect(request.mock.lastCall?.[1]?.method).toBe("DELETE");
+  });
+
   it("coalesces status changes during admission and sends the latest status with its proof", async () => {
     const s = join();
     s.refresh();

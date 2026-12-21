@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type PeerJS from "peerjs";
-import { buildIceServers, buildPeerOptions, peerErrorMessage } from "@/lib/rtc-config";
+import { buildIceServers, buildPeerOptions, peerErrorMessage, relayConfig } from "@/lib/rtc-config";
 import type { Peer as RosterEntry, PeerStatus } from "@/lib/store/types";
 import { createMeshCalls } from "./meshCalls";
 import { startPresence, type Refusal } from "./presence";
@@ -32,7 +32,11 @@ export function usePeerMesh(opts: {
   const [signalWarning, setSignalWarning] = useState<string | null>(null);
   const [issues, setIssues] = useState(new Map<string, string>());
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const controls = useRef<{ refresh: () => void; repair: () => void } | null>(null);
+  const controls = useRef<{
+    refresh: () => void;
+    repair: () => void;
+    diagnostics: () => string;
+  } | null>(null);
 
   useEffect(() => {
     if (!roomId || !pseudo || !localStream) return;
@@ -40,6 +44,7 @@ export function usePeerMesh(opts: {
     const username = pseudo;
     let peer: PeerJS | undefined;
     let iceServers = buildIceServers();
+    let relay: string = relayConfig();
     let calls: ReturnType<typeof createMeshCalls> | undefined;
     let presence: ReturnType<typeof startPresence> | undefined;
     let suspended = false;
@@ -52,6 +57,8 @@ export function usePeerMesh(opts: {
 
     function reset() {
       generation++;
+      relay = relayConfig();
+      iceServers = buildIceServers();
       roomOnly = false;
       brokerRetries = 0;
       clearTimeout(deadline);
@@ -130,6 +137,8 @@ export function usePeerMesh(opts: {
 
     function startSession(id: string, client?: PeerJS) {
       const version = generation;
+      let relayFailed = false;
+      let retryFailedCalls = false;
       calls = createMeshCalls({
         myId: id,
         peer: client,
@@ -158,12 +167,32 @@ export function usePeerMesh(opts: {
           const fallback = calls?.fallbackStatus();
           return status && fallback?.length ? { ...status, fallback } : status;
         },
+        onRelay: (servers) => {
+          if (version !== generation) return;
+          if (!servers) {
+            relayFailed = true;
+            relay = "temporary credentials unavailable";
+            return;
+          }
+          // PeerJS 1.5.4 reads options.config for each new connection.
+          // The native fallback shares this array. Existing calls keep
+          // their negotiated route while credentials are renewed.
+          const stun = iceServers.filter((s) => [s.urls].flat().every((u) => /^stuns?:/i.test(u)));
+          iceServers.splice(0, iceServers.length, ...stun, ...servers);
+          relay = "cloudflare";
+          retryFailedCalls = relayFailed;
+          relayFailed = false;
+        },
         onRoster: (peers) => {
           retryDelay = 1_000;
           setServerWarning(null);
           setMyPeerId(id);
           setRoster(peers);
           calls?.sync(peers);
+          if (retryFailedCalls) {
+            retryFailedCalls = false;
+            calls?.repair(true);
+          }
         },
         onWarning: setServerWarning,
         onRefused: (reason) => {
@@ -235,6 +264,7 @@ export function usePeerMesh(opts: {
     const refresh = () => presence?.refresh();
     function resume() {
       if (suspended) return;
+      calls?.repair(true);
       if (!roomOnly && (retryTimer || peer?.disconnected || peer?.destroyed)) reconnect();
       else refresh();
     }
@@ -251,6 +281,7 @@ export function usePeerMesh(opts: {
 
     controls.current = {
       refresh,
+      diagnostics: () => [`Relay config · ${relay}`, ...(calls?.diagnostics() ?? [])].join("\n"),
       repair: () => {
         setDismissed(null);
         if (!presence || (!roomOnly && peer?.disconnected)) reconnect();
@@ -273,6 +304,7 @@ export function usePeerMesh(opts: {
     };
   }, [roomId, pseudo, localStream, statusRef, onRefused]);
 
+  const diagnostics = useCallback(() => controls.current?.diagnostics() ?? "", []);
   const affected = roster.find((p) => issues.has(p.peerId));
   const warning = signalWarning ??
     (affected ? `${affected.username} — ${issues.get(affected.peerId)}` : null);
@@ -288,6 +320,7 @@ export function usePeerMesh(opts: {
     canRepair: !serverWarning,
     dismissWarning: () => setDismissed(warning),
     repair: () => controls.current?.repair(),
+    diagnostics,
     refreshStatus: () => controls.current?.refresh(),
   };
 }

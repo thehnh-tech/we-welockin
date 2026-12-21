@@ -18,6 +18,7 @@ async function exchange(req: NextRequest, roomId: string) {
   if (
     typeof peerId !== "string" || !PEER_ID.test(peerId) ||
     typeof to !== "string" || !PEER_ID.test(to) || to === peerId ||
+    typeof id !== "string" || !ATTEMPT_ID.test(id) ||
     (type !== "offer" && type !== "answer" && type !== "poll")
   ) return invalid();
   if (typeof peerToken !== "string" || !verifyPeerToken(roomId, peerId, peerToken)) {
@@ -34,13 +35,10 @@ async function exchange(req: NextRequest, roomId: string) {
     return NextResponse.json({ error: "peer_absent" }, { status: 409 });
   }
   if (type === "poll") {
-    const signal = await getSignal(roomId, other, caller);
+    const signal = await getSignal(roomId, other, caller, id);
     return NextResponse.json({ signal });
   }
-  if (
-    typeof id !== "string" || !ATTEMPT_ID.test(id) ||
-    typeof sdp !== "string" || !sdp.trim()
-  ) return invalid();
+  if (typeof sdp !== "string" || !sdp.trim()) return invalid();
   await putSignal(roomId, caller, other, { type, id, sdp });
   return NextResponse.json({ ok: true });
 }

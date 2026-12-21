@@ -21,6 +21,9 @@ type Link = {
   wait?: Timer;
   detach?: () => void;
   issue?: string;
+  inspect?: () => string;
+  lastAttempt?: string;
+  received?: string;
 };
 
 // The lower id normally calls first. A newcomer with the higher id can
@@ -75,6 +78,9 @@ function monitorRtp(
       counts.clear();
     }
     if (stopped) return;
+    if (counts.size) {
+      link.received = `Received packets · audio ${counts.get("audio") ?? 0} · video ${counts.get("video") ?? 0}`;
+    }
     const { away, deep, muted, camOff } = link.status;
     for (const kind of ["audio", "video"]) {
       const disabled = kind === "audio" ? muted || deep : camOff;
@@ -183,6 +189,8 @@ export function createMeshCalls(opts: {
     link.retry = undefined;
     const call = link.call;
     link.call = undefined;
+    if (link.inspect) link.lastAttempt = link.inspect();
+    link.inspect = undefined;
     link.detach?.();
     link.detach = undefined;
     if (call) close(call);
@@ -310,15 +318,38 @@ export function createMeshCalls(opts: {
       if (current()) retry(id, link, message);
     };
     let remote: MediaStream | undefined;
+    let shown: MediaStream | undefined;
     let pc: RTCPeerConnection | undefined;
     let grace: Timer | undefined;
     let stable: Timer | undefined;
     let stopStats: (() => void) | undefined;
     let relayAvailable = false;
+    let turnError: number | undefined;
+    link.received = undefined;
+    link.lastAttempt = undefined;
     const candidate = (event: RTCPeerConnectionIceEvent) => {
       if (event.candidate?.type === "relay") relayAvailable = true;
     };
-    const routeIssue = () => relayAvailable
+    const candidateError = (event: RTCPeerConnectionIceErrorEvent) => {
+      if (/^turns?:/i.test(event.url) && Number.isInteger(event.errorCode)) {
+        turnError = event.errorCode;
+      }
+    };
+    const localRelay = () => relayAvailable || !!pc?.localDescription?.sdp.includes(" typ relay ");
+    const remoteRelay = () => !!pc?.remoteDescription?.sdp.includes(" typ relay ");
+    // Only fixed labels, browser states, numeric error codes and counters
+    // belong here. Never copy SDP, candidates, server URLs or peer ids.
+    link.inspect = () => {
+      const mode = call ? "PeerJS" : "Room";
+      const sdp = [pc?.localDescription?.type, pc?.remoteDescription?.type].filter(Boolean);
+      const relay = [localRelay() && "local", remoteRelay() && "remote"].filter(Boolean);
+      const error = !localRelay() && turnError ? ` (${turnError})` : "";
+      return [
+        mode, sdp.join(" + ") || "setting up", `ICE ${pc?.iceConnectionState ?? "new"}`,
+        `TURN ${relay.join(" + ") || "none seen"}${error}`, link.received,
+      ].filter(Boolean).join(" · ");
+    };
+    const routeIssue = () => localRelay() || remoteRelay()
       ? "The media connection failed even with a relay available."
       : "No direct connection or TURN relay was available.";
     const deadline = setTimeout(() => {
@@ -335,6 +366,10 @@ export function createMeshCalls(opts: {
         clearTimeout(deadline);
         clearTimeout(grace);
         grace = undefined;
+        if (shown !== remote) {
+          shown = remote;
+          onStream(id, remote);
+        }
         report(id, link);
         // Repeatedly connecting without any RTP must still exhaust retries.
         stable ??= setTimeout(() => {
@@ -358,10 +393,11 @@ export function createMeshCalls(opts: {
       clearTimeout(stable);
       stopStats?.();
       pc?.removeEventListener("icecandidate", candidate);
+      pc?.removeEventListener("icecandidateerror", candidateError);
       pc?.removeEventListener("connectionstatechange", check);
       pc?.removeEventListener("iceconnectionstatechange", check);
       roomCall?.close();
-      if (remote) onStream(id, null);
+      if (shown) onStream(id, null);
     };
     call?.on("error", () => fail("The media connection failed."));
     call?.on("close", () => {
@@ -376,7 +412,6 @@ export function createMeshCalls(opts: {
       if (!current() || !received) return;
       remote = received;
       if (pc) capBitrate(pc);
-      onStream(id, received);
       check();
     };
     try {
@@ -397,6 +432,7 @@ export function createMeshCalls(opts: {
       }
       capBitrate(pc);
       pc.addEventListener("icecandidate", candidate);
+      pc.addEventListener("icecandidateerror", candidateError);
       pc.addEventListener("connectionstatechange", check);
       pc.addEventListener("iceconnectionstatechange", check);
       check();
@@ -470,9 +506,12 @@ export function createMeshCalls(opts: {
     }
   }
 
-  function repair() {
+  function repair(failedOnly = false) {
     const partial = Array.from(links.values()).some((link) => link.issue);
     for (const [id, link] of links) {
+      // Network restoration or a recovered credential service should
+      // restart exhausted links without interrupting calls still negotiating.
+      if (failedOnly && (!link.issue || link.detach || link.retry)) continue;
       if (partial && !link.issue) continue;
       retire(link);
       link.failures = 0;
@@ -485,6 +524,13 @@ export function createMeshCalls(opts: {
         dial(id, link);
       }
     }
+  }
+
+  function diagnostics() {
+    return Array.from(links.values(), (link, index) => {
+      const state = link.inspect?.() ?? link.lastAttempt ?? "Waiting for a call";
+      return [`Call ${index + 1} · ${state}`, link.issue].filter(Boolean).join("\n");
+    });
   }
 
   function dispose() {
@@ -504,6 +550,6 @@ export function createMeshCalls(opts: {
   }
 
   return {
-    sync, incoming, repair, dispose, unavailable, fallbackStatus, switchToRoomOnly, brokerReopened,
+    sync, incoming, repair, diagnostics, dispose, unavailable, fallbackStatus, switchToRoomOnly, brokerReopened,
   };
 }

@@ -124,6 +124,11 @@ export function allowSignal(roomId: string, peerId: string): Promise<boolean> {
   return allow(`signal:${roomId}:${peerId}`, 180, 60);
 }
 
+// A session normally needs a single set of temporary relay credentials.
+export function allowTurn(roomId: string, peerId: string): Promise<boolean> {
+  return allow(`turn:${roomId}:${peerId}`, 4, 60);
+}
+
 // Reads: room lookup and roster — one or two per person per session, so this
 // is orders of magnitude above real use. It exists to bound id-space walking:
 // at this rate, stumbling onto any live room takes weeks of sustained,

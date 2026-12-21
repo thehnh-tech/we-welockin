@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { startRoomCall, type RoomSignal, type RoomSignalRequest } from "./roomCall";
+import { SignalResponseError, startRoomCall, type RoomSignal, type RoomSignalRequest } from "./roomCall";
 
 class FakePc extends EventTarget {
   iceGatheringState = "complete";
@@ -16,8 +16,8 @@ class FakePc extends EventTarget {
 }
 
 const id = "389c4b87-7206-4893-a212-0243776ec131";
-const offer: RoomSignal = { id, type: "offer", sdp: "remote offer" };
-const answer: RoomSignal = { id, type: "answer", sdp: "remote answer" };
+const offer: RoomSignal = { id, type: "offer", sdp: "remote offer\r\na=candidate:1" };
+const answer: RoomSignal = { id, type: "answer", sdp: "remote answer\r\na=candidate:2" };
 const poll = { id, type: "poll" };
 
 function setup(myId = "a") {
@@ -112,6 +112,22 @@ describe("native room call", () => {
     expect(pc.close).toHaveBeenCalledOnce();
     expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("server"));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports a missing route as soon as both candidate lists are empty", async () => {
+    const { signal, onFailure, pc } = setup("z");
+    signal.mockResolvedValueOnce({ ...offer, sdp: "v=0\r\n" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.mock.calls[1][0].type).toBe("answer");
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("TURN relay"));
+    expect(pc.close).toHaveBeenCalledOnce();
+  });
+
+  it("includes only a safe HTTP code if the signaling endpoint fails", async () => {
+    const { signal, onFailure } = setup("z");
+    signal.mockRejectedValue(new SignalResponseError(503));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("HTTP 503"));
   });
 
   it("enforces a total time limit even if the server never replies", async () => {

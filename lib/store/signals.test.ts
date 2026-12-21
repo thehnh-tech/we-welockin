@@ -36,28 +36,33 @@ describe.each(["memory", "mongo", "redis"] as const)("%s signals", (backend) => 
     }
   }, 120_000);
 
-  it("isolates room, direction and seat, replaces the slot, then expires it", async () => {
+  it("isolates room, direction, seat and attempt with separate expiry", async () => {
     vi.mocked(activeBackendName).mockReturnValue(backend);
     const from = { peerId: "a", joinedAt: 10 };
     const to = { peerId: "b", joinedAt: 20 };
     const offer: Signal = { type: "offer", id: randomUUID(), sdp: "v=0\r\n" };
     await putSignal("room", from, to, offer);
-    expect(await getSignal("room", from, to)).toEqual(offer);
-    expect(await getSignal("other", from, to)).toBeNull();
-    expect(await getSignal("room", to, from)).toBeNull();
-    expect(await getSignal("room", from, { ...to, joinedAt: 30 })).toBeNull();
+    expect(await getSignal("room", from, to, offer.id)).toEqual(offer);
+    expect(await getSignal("other", from, to, offer.id)).toBeNull();
+    expect(await getSignal("room", to, from, offer.id)).toBeNull();
+    expect(await getSignal("room", from, { ...to, joinedAt: 30 }, offer.id)).toBeNull();
 
     const now = Date.now();
-    vi.setSystemTime(now + 30_000);
     const next = { ...offer, id: randomUUID() };
+    expect(await getSignal("room", from, to, next.id)).toBeNull();
+    await putSignal("room", from, to, next);
+    await putSignal("room", from, to, offer);
+    expect(await getSignal("room", from, to, next.id)).toEqual(next);
+    vi.setSystemTime(now + 30_000);
     await putSignal("room", from, to, next);
     vi.setSystemTime(now + 65_000);
-    expect(await getSignal("room", from, to)).toEqual(next);
+    expect(await getSignal("room", from, to, offer.id)).toBeNull();
+    expect(await getSignal("room", from, to, next.id)).toEqual(next);
     vi.setSystemTime(now + 91_000);
-    expect(await getSignal("room", from, to)).toBeNull();
+    expect(await getSignal("room", from, to, next.id)).toBeNull();
     if (backend === "mongo") {
       const collection = (await getDb()).collection("room_signals");
-      expect(await collection.countDocuments()).toBe(1);
+      expect(await collection.countDocuments()).toBe(2); // retries reuse their slot
       expect(await collection.indexes()).toContainEqual(expect.objectContaining({
         key: { expiresAt: 1 }, expireAfterSeconds: 0,
       }));

@@ -163,7 +163,7 @@ other participants’ audio and video. Check these stages separately.
 |---|---|
 | Room won't open or membership keeps dropping | Check `GET /api/health`. On Vercel expect `redis` or `mongo` with `degraded: false`. Confirm the shared store and `AUTH_SECRET` are configured for this deployment. |
 | Room service is unavailable | Look for `[rooms] service unavailable` in function logs. The operation and backend identify the failing stage. A 503 triggers retries. A 429 observes the server cooldown. |
-| Participants are listed but one call never starts | Check that both browsers can reach the PeerJS broker. Test from separate networks and check TURN relay candidates in browser WebRTC diagnostics. |
+| Participants are listed but one call never starts | Open **Call details** below the timer on both devices. Look for both an offer and an answer, then a connected ICE state and increasing audio and video packet counts. |
 | One participant loses audio or video | Inspect the affected inbound RTP counters. The browser retries that link after sustained loss, allowing a short disconnect to recover first. Use **Reconnect** to retry manually. |
 | Video plays without sound | Check mic and Deep Focus state, then select **Enable sound** if the browser blocked autoplay. |
 | Capture stops | Check permissions and whether another app holds the device. Transient interruptions get two retries. A permission denial requires user action. |
@@ -183,12 +183,43 @@ participant can join through the room API alone. Both browsers need this
 version, so reload older tabs after deployment.
 
 The fallback uses authenticated `POST /api/rooms/[id]/signal` requests.
-The room store holds the latest offer or answer per direction, scoped to
-two current seats. These session descriptions can include IP addresses.
+The room store holds one offer or answer per direction and attempt, scoped
+to two current seats. These session descriptions can include IP addresses.
 They expire after 60 seconds and MongoDB removes expired records on its next
 TTL sweep. Avoid logging request bodies. Audio and video continue to travel
 over WebRTC. Switching signaling services cannot replace a working TURN
 relay on networks that block direct connections.
+
+### Relay setup on Vercel
+
+The default public PeerJS configuration tries UDP and TCP on the bundled
+TURN hosts. Their availability can vary. A private room still works by
+invite link when a managed relay is enabled. Guests need no provider account.
+
+1. Create a TURN key under [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/).
+   Review the provider's bandwidth pricing and usage controls first.
+2. In the Vercel project's **Settings → Environment Variables**, add
+   `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_API_TOKEN` for Production.
+   Use the key ID and its matching TURN API token. Keep both server-side.
+3. Redeploy and check `/api/health`. The `relayConfig` field should read
+   `cloudflare`. Other values are `dedicated` for static client settings,
+   `peerjs` for public defaults, or `none`. This field reports the selected
+   configuration. A call from a restricted network tests actual reachability.
+4. Reopen the existing room on all devices after deploying. In **Call details**,
+   `TURN local` or `TURN remote` means a relay candidate was discovered.
+   A direct connection may still win. `TURN none seen` together with failed
+   ICE on both devices suggests no usable relay. A 701 can indicate an
+   unreachable TURN host. An HTTP error on the room signaling step points
+   to the room API. **Copy report** omits room codes, names, IPs and tokens.
+
+When a second participant is present, each admitted browser requests
+12-hour credentials from `POST /api/rooms/[id]/turn` using its seat proof.
+The endpoint checks membership and rate limits. Credentials are kept
+in memory and renewed after ten hours. The browser retries a failed
+credential request after 30 seconds and can use the original ICE settings
+in the meantime. Watch provider usage since guests can consume relay
+bandwidth. Turning off both server settings and redeploying stops new
+credentials from being issued. Existing credentials can last until expiry.
 
 ### Regression checks
 
@@ -220,8 +251,9 @@ to capture audio and video.
 - Some users behind symmetric NATs (corporate/cellular) fail to connect with
   STUN alone. With the public broker, the app keeps PeerJS's bundled TURN
   servers by default. Their availability is outside this app's control.
-  For production set `NEXT_PUBLIC_TURN_URL`, `NEXT_PUBLIC_TURN_USERNAME`
-  and `NEXT_PUBLIC_TURN_CREDENTIAL` together. Prefer a provider supporting
+  As an alternative to managed credentials, set `NEXT_PUBLIC_TURN_URL`,
+  `NEXT_PUBLIC_TURN_USERNAME` and `NEXT_PUBLIC_TURN_CREDENTIAL` together.
+  Prefer a provider supporting
   TURN over TLS on TCP port 443 as well as UDP. Use only client credentials
   intended for public distribution. Redeploy and verify that the browser
   can gather and select a relay candidate on a restricted network.

@@ -28,12 +28,15 @@ async function collection() {
   return signals;
 }
 
-function key(room: string, from: Seat, to: Seat) {
-  return `wlis:signal:${room}:${from.peerId}:${to.peerId}`;
+// A timed-out POST can finish on another instance after the next negotiation
+// has already started. Keep one slot per direction and attempt, so retries of
+// the same write reuse the slot and old attempts expire independently.
+function key(room: string, from: Seat, to: Seat, attempt: string) {
+  return `wlis:signal:${room}:${from.peerId}:${to.peerId}:${attempt}`;
 }
 
 export async function putSignal(room: string, from: Seat, to: Seat, signal: Signal) {
-  const id = key(room, from, to);
+  const id = key(room, from, to, signal.id);
   const slot = { fromJoinedAt: from.joinedAt, toJoinedAt: to.joinedAt, signal };
   const expiresAt = Date.now() + TTL_SECONDS * 1000;
   switch (activeBackendName()) {
@@ -56,8 +59,13 @@ export async function putSignal(room: string, from: Seat, to: Seat, signal: Sign
   }
 }
 
-export async function getSignal(room: string, from: Seat, to: Seat): Promise<Signal | null> {
-  const id = key(room, from, to);
+export async function getSignal(
+  room: string,
+  from: Seat,
+  to: Seat,
+  attempt: string
+): Promise<Signal | null> {
+  const id = key(room, from, to, attempt);
   let slot: Slot | null;
   switch (activeBackendName()) {
     case "redis":

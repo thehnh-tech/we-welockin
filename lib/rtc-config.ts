@@ -5,13 +5,9 @@ import type { PeerJSOption } from "peerjs";
 // point at a self-hosted peerjs-server without code changes. All values are
 // inlined at build time.
 
-export function buildIceServers(defaults: RTCIceServer[] = []): RTCIceServer[] {
-  const servers: RTCIceServer[] = [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:global.stun.twilio.com:3478" },
-  ];
-
-  // NEXT_PUBLIC_TURN_URL may be a single url or a comma-separated list.
+// Report the selected configuration separately from actual connectivity.
+// Never include credentials or the server addresses in diagnostic output.
+function dedicatedTurn(): RTCIceServer | undefined {
   const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
   const username = process.env.NEXT_PUBLIC_TURN_USERNAME;
   const credential = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
@@ -20,16 +16,39 @@ export function buildIceServers(defaults: RTCIceServer[] = []): RTCIceServer[] {
       .split(",")
       .map((s) => s.trim())
       .filter((url) => /^turns?:[^/\s]+$/i.test(url));
-    if (urls.length) return [...servers, { urls, username, credential }];
+    if (urls.length) return { urls, username, credential };
   }
+}
+
+function publicBroker() {
+  const host = process.env.NEXT_PUBLIC_PEER_HOST;
+  return !host || host.toLowerCase() === "0.peerjs.com";
+}
+
+export function relayConfig() {
+  if (dedicatedTurn()) return "dedicated";
+  return publicBroker() ? "peerjs" : "none";
+}
+
+export function buildIceServers(defaults: RTCIceServer[] = []): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:global.stun.twilio.com:3478" },
+  ];
+  const dedicated = dedicatedTurn();
+  if (dedicated) return [...servers, dedicated];
 
   // PeerJS replaces its entire RTCConfiguration when passed a config. Keep
   // its bundled TURN fallback on the public service, including on mobile
   // networks where STUN alone cannot establish a route between the peers.
-  if (!process.env.NEXT_PUBLIC_PEER_HOST) {
+  if (publicBroker()) {
     for (const server of defaults) {
       const urls = [server.urls].flat().filter((url) => /^turns?:/i.test(url));
-      if (urls.length) servers.push({ ...server, urls });
+      // An unqualified turn: URL only tries UDP. Give networks blocking
+      // UDP a chance to use TCP on the same service and port.
+      const tcp = urls.filter((url) => /^turn:[^?]+$/i.test(url))
+        .map((url) => url + "?transport=tcp");
+      if (urls.length) servers.push({ ...server, urls: [...new Set([...urls, ...tcp])] });
     }
   }
 

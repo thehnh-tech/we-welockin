@@ -4,7 +4,7 @@ import {
   HEARTBEAT_MS,
   JOIN_BURST_DELAYS_MS,
 } from "@/lib/constants";
-import type { RoomSignal, RoomSignalRequest } from "./roomCall";
+import { SignalResponseError, type RoomSignal, type RoomSignalRequest } from "./roomCall";
 import type { Peer, PeerStatus } from "@/lib/store/types";
 
 export type Refusal = "verification" | "full" | "ended" | "invalid";
@@ -15,6 +15,7 @@ type Options = {
   username: string;
   status: () => PeerStatus | null;
   onRoster: (peers: Peer[]) => void;
+  onRelay?: (servers: RTCIceServer[] | null) => void;
   onWarning: (message: string) => void;
   onRefused: (reason: Refusal) => void;
   onTaken: () => void;
@@ -32,6 +33,8 @@ export function startPresence(opts: Options) {
   let busy = false;
   let pending = false;
   let backoff = 0;
+  let nextRelayCheck = 0;
+  let relayRequest: AbortController | undefined;
   const burst = [...JOIN_BURST_DELAYS_MS];
 
   function leave(proof: string) {
@@ -47,12 +50,40 @@ export function startPresence(opts: Options) {
     if (stopped) return;
     stopped = true;
     clearTimeout(timer);
+    relayRequest?.abort();
     if (token) leave(token);
   }
 
   function refuse(reason: Refusal) {
     dispose();
     opts.onRefused(reason);
+  }
+
+  // Get short-lived credentials once per admitted session, before dialing.
+  // Keep them in memory. An outage must not invalidate room membership.
+  async function prepareRelay() {
+    if (!opts.onRelay || Date.now() < nextRelayCheck) return;
+    const controller = new AbortController();
+    relayRequest = controller;
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(opts.roomId)}/turn`, {
+        method: "POST", headers, cache: "no-store", signal: controller.signal,
+        body: JSON.stringify({ peerId, peerToken: token }),
+      });
+      const servers = res.ok ? (await res.json()).iceServers : null;
+      if (!Array.isArray(servers) || !servers.length) throw new Error("Relay unavailable");
+      if (stopped) return;
+      // Renew before the 12 h expiry for tabs that stay open overnight.
+      nextRelayCheck = Date.now() + 10 * 60 * 60 * 1000;
+      opts.onRelay(servers);
+    } catch {
+      nextRelayCheck = Date.now() + 30_000;
+      if (!stopped) opts.onRelay(null);
+    } finally {
+      clearTimeout(timer);
+      relayRequest = undefined;
+    }
   }
 
   async function announce() {
@@ -105,6 +136,9 @@ export function startPresence(opts: Options) {
       }
       token = data.peerToken;
       backoff = 0;
+      clearTimeout(timeout);
+      if (data.managedTurn === true && data.peers.length > 1) await prepareRelay();
+      if (stopped) return;
       opts.onRoster(data.peers);
     } catch {
       if (stopped) return;
@@ -153,7 +187,11 @@ export function startPresence(opts: Options) {
         signal: controller.signal,
         cache: "no-store",
       });
-      if (!response.ok || stopped) throw new Error("Room signaling unavailable");
+      if (stopped) throw new Error("Room session ended");
+      // A reload replaces the far end's seat. Discover its new peer id
+      // now so the stale call is retired before it retries this request.
+      if (response.status === 409) refresh();
+      if (!response.ok) throw new SignalResponseError(response.status);
       const result = await response.json();
       return result.signal ?? null;
     } finally {

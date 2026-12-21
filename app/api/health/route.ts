@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { activeBackendName } from "@/lib/store";
+import { relayConfig } from "@/lib/rtc-config";
+import { managedTurnEnabled } from "@/lib/turn";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -14,5 +16,7 @@ export async function GET() {
   const missingSecret =
     process.env.NODE_ENV === "production" && !process.env.AUTH_SECRET;
   const degraded = (!!process.env.VERCEL && backend === "memory") || missingSecret;
-  return NextResponse.json({ backend, degraded });
+  return NextResponse.json({
+    backend, degraded, relayConfig: managedTurnEnabled() ? "cloudflare" : relayConfig(),
+  });
 }

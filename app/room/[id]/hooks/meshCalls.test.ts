@@ -230,13 +230,51 @@ describe("room media calls", () => {
     });
   });
 
-  it("a stream event before ICE is connected does not cancel the negotiation deadline", () => {
+  it("does not show a remote tile or cancel the deadline until ICE connects", () => {
     const mesh = setup();
     mesh.sync([member("b")]);
     mesh.call().emit("stream", {});
     vi.advanceTimersByTime(20_000);
     expect(mesh.dial).toHaveBeenCalledTimes(2);
-    expect(mesh.onStream).toHaveBeenLastCalledWith("b", null);
+    expect(mesh.onStream).not.toHaveBeenCalled();
+  });
+
+  it("reports relay status, safe codes and received packet counts without identifying data", async () => {
+    const mesh = setup();
+    mesh.sync([member("private-peer-id")]);
+    const pc = mesh.call().peerConnection;
+    Object.assign(pc, {
+      localDescription: { type: "offer", sdp: "private local data" },
+      remoteDescription: { type: "answer", sdp: "private remote data typ relay " },
+    });
+    pc.dispatchEvent(Object.assign(new Event("icecandidateerror"), {
+      url: "turn:private.example.com", errorCode: 701, errorText: "private details",
+    }));
+    expect(mesh.diagnostics()[0]).toContain("TURN remote (701)");
+    pc.dispatchEvent(Object.assign(new Event("icecandidate"), { candidate: { type: "relay" } }));
+    pc.getStats.mockResolvedValue([
+      { type: "inbound-rtp", kind: "video", packetsReceived: 18 },
+      { type: "inbound-rtp", kind: "audio", packetsReceived: 27 },
+    ]);
+    mesh.call().connect();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(mesh.diagnostics()[0]).toContain("TURN local + remote");
+    expect(mesh.diagnostics()[0]).toContain("audio 27 · video 18");
+    expect(mesh.diagnostics()[0]).not.toMatch(/private|701/);
+    mesh.dispose();
+  });
+
+  it("only resumes exhausted links after connectivity returns", () => {
+    const mesh = setup();
+    mesh.sync([member("b"), member("c")]);
+    mesh.call(1).connect();
+    mesh.repair(true);
+    expect(mesh.dial).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(60_000);
+    mesh.repair(true);
+    expect(mesh.dial).toHaveBeenCalledTimes(4);
+    expect(mesh.call(1).close).not.toHaveBeenCalled();
+    mesh.dispose();
   });
 
   it("recovers from a brief disconnect and only retries the peer that actually failed", () => {

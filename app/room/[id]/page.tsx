@@ -72,6 +72,52 @@ function ControlPill({
   );
 }
 
+function CallDetails({ read }: { read: () => string }) {
+  const [report, setReport] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const open = report !== null;
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => setReport(read()), 1_000);
+    return () => clearInterval(timer);
+  }, [open, read]);
+
+  return (
+    <div className="mt-1 w-full max-w-lg text-center text-xs text-text2">
+      <button
+        type="button"
+        className="font-semibold underline underline-offset-2 hover:text-ink"
+        aria-expanded={open}
+        onClick={() => {
+          setReport(open ? null : read());
+          setCopied(false);
+        }}
+      >
+        {open ? "Hide call details" : "Call details"}
+      </button>
+      {open && (
+        <div className="mt-2 rounded-[14px] border border-hairline bg-surface p-3 text-left">
+          <p className="whitespace-pre-line break-words leading-5 tabular-nums">{report}</p>
+          <button
+            type="button"
+            className="mt-2 rounded-full border border-strong px-3 py-1 font-semibold hover:text-ink"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(report);
+                setCopied(true);
+              } catch {
+                setCopied(false);
+              }
+            }}
+          >
+            {copied ? "Copied" : "Copy report"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RoomInner({ roomId }: { roomId: string }) {
   const router = useRouter();
 
@@ -162,6 +208,7 @@ function RoomInner({ roomId }: { roomId: string }) {
     banner,
     canRepair,
     repair,
+    diagnostics,
     dismissWarning,
     refreshStatus,
   } = usePeerMesh({ roomId, pseudo, localStream, statusRef, onRefused: setBlockedReason });
@@ -438,7 +485,9 @@ function RoomInner({ roomId }: { roomId: string }) {
     connectionLabel = deep
       ? "Deep Focus — everyone's muted, including you"
       : "Locked in — stay until the timer ends";
-    if (remotes.size < roster.length - 1) connectionLabel = "Connecting audio and video…";
+    if (remotes.size < roster.length - 1) {
+      connectionLabel = `Audio and video · ${remotes.size} of ${roster.length - 1} connected`;
+    }
   }
 
   return (
@@ -637,6 +686,8 @@ function RoomInner({ roomId }: { roomId: string }) {
               </button>
             )}
           </div>
+
+          {connected && roster.length > 1 && <CallDetails read={diagnostics} />}
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
             <ControlPill
