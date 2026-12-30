@@ -14,6 +14,7 @@ import {
   type BlockerStrings,
 } from "@/lib/blocker";
 import { BLOCKER_REVIEWS } from "@/lib/blockerReviews";
+import { isPhone } from "@/lib/phone";
 
 // The welock.in blocker promo, in the shapes of the v2 ad kit.
 //
@@ -585,7 +586,8 @@ function Dock({
     const since = awaySince.current;
     awaySince.current = null;
     if (since === null || Date.now() - since < BLOCKER_RETURN_NUDGE_MS) return;
-    if (!collapsed || retracted || read(NUDGED_KEY) === "1") return;
+    // On a phone the open rail would leave the call 46 px wide.
+    if (!collapsed || retracted || isPhone() || read(NUDGED_KEY) === "1") return;
     const id = window.setTimeout(() => {
       remember(NUDGED_KEY, "1");
       setReturned(true);
@@ -623,7 +625,7 @@ function Dock({
         <Pill
           locale={locale}
           t={t}
-          className="absolute bottom-4 right-4 z-30"
+          className="wl-roompill absolute bottom-4 right-4 z-30"
         />
       )}
     </>
@@ -648,14 +650,14 @@ function Banner({
 }) {
   const folded = useFolded(BANNER_KEY);
   if (folded)
-    return <Pill locale={locale} t={t} className="fixed bottom-4 right-4 z-30" />;
+    return <Pill locale={locale} t={t} className="wl-apphide fixed bottom-4 right-4 z-30" />;
   return (
     <>
-      <div aria-hidden="true" className="h-24" />
+      <div aria-hidden="true" className="wl-apphide h-24" />
       <aside
         lang={locale}
         aria-label={t.label}
-        className={`fixed inset-x-0 bottom-0 z-30 flex items-center gap-4 border-t border-[rgba(26,23,20,.13)] bg-[#f5f0e8] px-4 py-3.5 text-[#1a1714] shadow-[0_-14px_38px_rgba(26,23,20,.09)] animate-wl-up max-[560px]:flex-wrap max-[560px]:gap-y-2.5 sm:gap-6 sm:px-[26px] sm:py-[18px] ${className}`}
+        className={`wl-apphide fixed inset-x-0 bottom-0 z-30 flex items-center gap-4 border-t border-[rgba(26,23,20,.13)] bg-[#f5f0e8] px-4 py-3.5 text-[#1a1714] shadow-[0_-14px_38px_rgba(26,23,20,.09)] animate-wl-up max-[560px]:flex-wrap max-[560px]:gap-y-2.5 sm:gap-6 sm:px-[26px] sm:py-[18px] ${className}`}
       >
         <a
           href={blockerUrl(locale, "home", "banner")}

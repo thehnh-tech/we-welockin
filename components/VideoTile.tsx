@@ -145,7 +145,7 @@ export default function VideoTile({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-[14px] border-2 bg-sunken shadow-xs transition-all duration-200 ease-wl ${
+      className={`wl-tile relative overflow-hidden rounded-[14px] border-2 bg-sunken shadow-xs transition-all duration-200 ease-wl ${
         showEq ? "border-accent shadow-md" : "border-transparent"
       } ${dimmed ? "opacity-60" : ""}`}
       style={{ aspectRatio: compact ? "1 / 1" : "16 / 11" }}

@@ -165,10 +165,35 @@ export default function Timer({ startedAt, durationSec, big = false }: Props) {
     </span>
   );
 
+  // On a phone the screen belongs to the people: one line, whatever the style.
+  const line = (
+    <div className="wl-timerline" role="timer" aria-label={ariaLabel}>
+      <span aria-hidden="true" className="text-[22px] font-bold leading-none tracking-[-0.03em] text-ink tabular-nums">
+        {display}
+      </span>
+      <span
+        aria-hidden="true"
+        className="wl-timerbar block h-1 overflow-hidden rounded-full"
+        style={{ background: "var(--wl-track)" }}
+      >
+        <span
+          className="block h-full rounded-full"
+          style={{
+            width: `${progress * 100}%`,
+            background: finished ? "var(--wl-ink)" : "var(--wl-accent)",
+            transition: "width .5s linear, background-color .3s",
+          }}
+        />
+      </span>
+    </div>
+  );
+
   if (prefs.timerStyle === "minimal") {
     return (
+      <>
+      {line}
       <div
-        className="flex flex-col items-center justify-center py-8"
+        className="wl-timerbig flex flex-col items-center justify-center py-8"
         role="timer"
         aria-label={ariaLabel}
       >
@@ -194,8 +219,9 @@ export default function Timer({ startedAt, durationSec, big = false }: Props) {
             />
           </span>
         </div>
-        {srStatus}
       </div>
+      {srStatus}
+      </>
     );
   }
 
@@ -207,7 +233,9 @@ export default function Timer({ startedAt, durationSec, big = false }: Props) {
   const color = finished ? "var(--wl-ink)" : "var(--wl-accent)";
 
   return (
-    <div className="flex flex-col items-center justify-center">
+    <>
+    {line}
+    <div className="wl-timerbig flex flex-col items-center justify-center">
       <div
         className="relative transition-all duration-300 ease-wl"
         style={{ width: ringPx, height: ringPx }}
@@ -260,7 +288,8 @@ export default function Timer({ startedAt, durationSec, big = false }: Props) {
           {label}
         </div>
       </div>
-      {srStatus}
     </div>
+    {srStatus}
+    </>
   );
 }

@@ -4,6 +4,7 @@
 // cookie. Unknown domains surface the "Request your institution" flow.
 
 import { useEffect, useState } from "react";
+import CodeInput, { CODE_LENGTH } from "@/components/CodeInput";
 
 export type VerifiedInfo = {
   email: string;
@@ -18,7 +19,6 @@ const primaryBtnCls =
   "wl-lift rounded-full bg-ink px-4 py-2 text-[13px] font-bold text-surface shadow-xs disabled:bg-track disabled:text-faint";
 
 const normalize = (s: string) => s.trim().toLowerCase();
-const digitsOf = (s: string) => s.replace(/\D/g, "");
 
 export default function VerifyUniversity({
   onVerified,
@@ -111,10 +111,8 @@ export default function VerifyUniversity({
     }
   };
 
-  const confirm = async () => {
-    // Same guard as the Verify button — Enter must not reach the server with
-    // a half-typed code and come back as a generic failure.
-    if (busy || digitsOf(code).length !== 6) return;
+  const confirm = async (code: string) => {
+    if (busy || code.length !== CODE_LENGTH) return;
     setBusy(true);
     setError(null);
     try {
@@ -135,9 +133,11 @@ export default function VerifyUniversity({
       switch (data.error) {
         case "invalid":
           setError("Enter the full 6-digit code.");
+          setCode("");
           break;
         case "wrong_code": {
           const left = Number(data.attemptsLeft);
+          setCode("");
           setError(
             !Number.isFinite(left)
               ? "Wrong code."
@@ -301,52 +301,33 @@ export default function VerifyUniversity({
 
       {step === "code" && (
         <>
-          <p className="mb-2 text-xs text-text2">
+          <p className="mb-3 text-[13px] leading-relaxed text-text2">
             We sent a 6-digit code to{" "}
-            <span className="font-semibold text-ink">{email.trim()}</span>
-            {institution ? (
-              <>
-                {" "}
-                (<span className="font-semibold">{institution}</span>)
-              </>
-            ) : null}
-            .
+            <span className="font-semibold text-ink [overflow-wrap:anywhere]">
+              {email.trim()}
+            </span>
+            . Check your spam folder too.
           </p>
-          <div className="flex gap-2">
-            <input
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value.replace(/[^0-9 ]/g, "").slice(0, 7));
-                setError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  confirm();
-                }
-              }}
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              placeholder="123456"
-              aria-label="6-digit verification code"
-              className={`min-w-0 flex-1 tracking-[.3em] font-semibold tabular-nums ${inputCls}`}
-              autoFocus
-            />
-            <button
-              type="button"
-              onClick={confirm}
-              disabled={busy || digitsOf(code).length !== 6}
-              className={primaryBtnCls}
-            >
-              {busy ? "Checking…" : "Verify"}
-            </button>
-          </div>
-          <div className="mt-2 flex items-center gap-3 text-xs text-text3">
+          <CodeInput
+            value={code}
+            onChange={(digits) => {
+              setCode(digits);
+              setError(null);
+            }}
+            onComplete={confirm}
+            disabled={busy}
+            invalid={!!error}
+            label="6-digit verification code"
+          />
+          <p className="sr-only" role="status">
+            {busy ? "Checking the code" : ""}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-5 text-[13px] text-text3">
             <button
               type="button"
               onClick={sendCode}
               disabled={busy || activeCooldown > 0}
-              className="font-semibold text-text2 underline underline-offset-2 disabled:no-underline disabled:text-faint"
+              className="min-h-[40px] font-semibold text-text2 underline underline-offset-2 tabular-nums disabled:no-underline disabled:text-faint"
             >
               {activeCooldown > 0
                 ? `Resend in ${activeCooldown}s`
@@ -358,7 +339,7 @@ export default function VerifyUniversity({
                 setStep("email");
                 setError(null);
               }}
-              className="font-semibold text-text2 underline underline-offset-2"
+              className="min-h-[40px] font-semibold text-text2 underline underline-offset-2"
             >
               Change email
             </button>
@@ -367,7 +348,7 @@ export default function VerifyUniversity({
       )}
 
       {error && (
-        <p className="mt-2 text-xs font-medium text-danger" role="alert">
+        <p className="mt-2 text-[13px] font-medium text-danger" role="alert">
           {error}
         </p>
       )}

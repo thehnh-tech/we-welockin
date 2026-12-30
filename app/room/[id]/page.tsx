@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { getPseudo } from "@/lib/cookies";
-import { displayRoomCode } from "@/lib/roomCode";
+import { isPhone } from "@/lib/phone";
 import { usePrefs } from "@/lib/prefs";
 import { useVerified } from "@/lib/useVerified";
 import { ROOM_CAPACITY } from "@/lib/store/sanitize";
@@ -20,6 +20,7 @@ import SettingsMenu from "@/components/SettingsMenu";
 import Padlock from "@/components/Padlock";
 import VerifyUniversity from "@/components/VerifyUniversity";
 import BlockerBanner from "@/components/BlockerBanner";
+import { InviteChip, InviteDialog, InviteTile } from "@/components/Invite";
 import { useRoomMeta } from "./hooks/useRoomMeta";
 import { useLocalMedia } from "./hooks/useLocalMedia";
 import { usePeerMesh, type PeerStatus } from "./hooks/usePeerMesh";
@@ -29,6 +30,7 @@ import { useAway } from "./hooks/useAway";
 import { useSpeaking } from "./hooks/useSpeaking";
 import { useFocusRecorder } from "./hooks/useFocusRecorder";
 import { useDeviceGuard } from "./hooks/useDeviceGuard";
+import { useTileFit } from "./hooks/useTileFit";
 
 export default function RoomPage() {
   const { id } = useParams<{ id: string }>();
@@ -40,17 +42,22 @@ export default function RoomPage() {
 }
 
 // Pill control — charte §07: at rest surface + hairline; engaged = ink fill.
+// On a phone the same button is a round key with its name under it.
 function ControlPill({
   onClick,
   disabled = false,
   pressed,
   label,
+  icon,
+  className = "",
   children,
 }: {
   onClick: () => void;
   disabled?: boolean;
-  pressed: boolean;
+  pressed?: boolean; // omitted: a plain action, not a switch
   label: string;
+  icon: React.ReactNode;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -59,7 +66,7 @@ function ControlPill({
       disabled={disabled}
       aria-pressed={pressed}
       aria-label={label}
-      className={`flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-semibold ${
+      className={`wl-ctl ${className} flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-semibold ${
         disabled
           ? "border-hairline bg-card text-faint"
           : pressed
@@ -67,7 +74,8 @@ function ControlPill({
             : "wl-lift border-strong bg-surface text-ink2 shadow-xs hover:text-ink"
       }`}
     >
-      {children}
+      <span className="wl-ctlicon">{icon}</span>
+      <span className="wl-ctltext">{children}</span>
     </button>
   );
 }
@@ -122,7 +130,7 @@ function RoomInner({ roomId }: { roomId: string }) {
   const router = useRouter();
 
   const [pseudo, setPseudoState] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const [deep, setDeep] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   // True while focus mode is on only because Deep Focus turned it on.
@@ -256,7 +264,8 @@ function RoomInner({ roomId }: { roomId: string }) {
     const entering = !deep;
     setDeep(entering);
     if (entering) {
-      if (!focusMode) {
+      // A phone already shows nothing but the people.
+      if (!focusMode && !isPhone()) {
         focusFromDeep.current = true;
         applyFocus(true);
       }
@@ -285,34 +294,13 @@ function RoomInner({ roomId }: { roomId: string }) {
     router.push("/");
   };
 
-  const copyLink = async () => {
-    const url = window.location.href;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-      } else {
-        // Fallback for non-secure contexts (e.g. LAN over HTTP) where the
-        // async Clipboard API is unavailable.
-        const ta = document.createElement("textarea");
-        ta.value = url;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {}
-  };
-
   const rosterById = useMemo(() => {
     const m = new Map(roster.map((p) => [p.peerId, p]));
     return m;
   }, [roster]);
   const remotesList = useMemo(() => Array.from(remotes.entries()), [remotes]);
+  const alone = connected && roster.length <= 1 && remotesList.length === 0;
+  const tilesRef = useTileFit(remotesList.length + (alone ? 2 : 1));
 
   if (blocked) {
     return (
@@ -478,6 +466,7 @@ function RoomInner({ roomId }: { roomId: string }) {
     );
   }
 
+  const everyoneHere = connected && remotes.size >= roster.length - 1;
   let connectionLabel = "Joining the room…";
   if (canCapture && !localStream) connectionLabel = "Waiting for your camera and microphone…";
   if (myPeerId && !connected) connectionLabel = "Reconnecting to the room…";
@@ -491,7 +480,7 @@ function RoomInner({ roomId }: { roomId: string }) {
   }
 
   return (
-    <div className="flex h-screen min-h-[600px] w-full overflow-hidden bg-canvas text-ink">
+    <div className="wl-room flex h-screen min-h-[600px] w-full overflow-hidden bg-canvas text-ink">
       <CrewSidebar
         sessionName={room?.name ?? "Room"}
         subject={room?.subject ?? ""}
@@ -511,9 +500,9 @@ function RoomInner({ roomId }: { roomId: string }) {
       {/* relative: the blocker bubble is anchored to this column's
           bottom-right corner, so it stays put while the room content scrolls
           under it. */}
-      <main className="relative flex h-screen min-w-0 flex-1 flex-col">
+      <main className="wl-roommain relative flex h-screen min-w-0 flex-1 flex-col">
         {/* Ink band header — continuous with the sidebar zone. */}
-        <header className="flex items-center justify-between gap-3 border-b border-bandline bg-band px-4 py-3 text-bandtext">
+        <header className="wl-roomhead flex items-center justify-between gap-3 border-b border-bandline bg-band px-4 py-3 text-bandtext">
           <div className="flex min-w-0 items-center gap-3">
             <button
               className={`wl-openbtn ${collapsed ? "wl-show" : ""} h-9 w-9 items-center justify-center rounded-[10px] border border-bandline bg-bandchip text-bandtext2 transition-colors duration-150 hover:text-bandtext`}
@@ -537,7 +526,7 @@ function RoomInner({ roomId }: { roomId: string }) {
               </svg>
             </button>
             <span
-              className="hidden min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-bold sm:block"
+              className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-bold"
               style={{ letterSpacing: "-0.01em" }}
             >
               {room?.name ?? ""}
@@ -566,52 +555,8 @@ function RoomInner({ roomId }: { roomId: string }) {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 rounded-[11px] border border-bandline bg-bandchip py-[6px] pl-[13px] pr-[8px]">
-              <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-bandtext2">
-                Room
-              </span>
-              <span className="text-sm font-bold tracking-wide tabular-nums">
-                {roomId ? displayRoomCode(roomId) : ""}
-              </span>
-              <button
-                onClick={copyLink}
-                aria-label="Copy invite link"
-                title="Copy invite link"
-                className="flex h-7 w-7 items-center justify-center rounded-[8px] text-bandtext2 transition-colors duration-150 hover:bg-bandchip hover:text-bandtext"
-              >
-                {copied ? (
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="#54a078"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M20 6L9 17l-5-5" />
-                  </svg>
-                ) : (
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="9" y="9" width="11" height="11" rx="2" />
-                    <path d="M5 15V5a2 2 0 012-2h10" />
-                  </svg>
-                )}
-              </button>
-            </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <InviteChip roomId={roomId} onOpen={() => setInviting(true)} />
             <SettingsMenu tone="band" />
           </div>
         </header>
@@ -623,11 +568,11 @@ function RoomInner({ roomId }: { roomId: string }) {
             of the promo it leaves — and `away` brings the rail back out,
             once, when someone returns after a while off the tab. */}
         <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto">
+        <div className="wl-stage min-w-0 flex-1 overflow-y-auto">
         {banner && (
           <div
             role="status"
-            className="mx-auto mt-4 flex max-w-xl items-center justify-between gap-3 rounded-[14px] border border-hairline bg-dangertint px-4 py-2.5 text-sm font-medium text-danger shadow-md animate-wl-toast"
+            className="wl-warning mx-auto mt-4 flex max-w-xl items-center justify-between gap-3 rounded-[14px] border border-hairline bg-dangertint px-4 py-2.5 text-sm font-medium text-danger shadow-md animate-wl-toast"
           >
             <span className="min-w-0 break-words">{banner}</span>
             {canRepair && (
@@ -662,7 +607,7 @@ function RoomInner({ roomId }: { roomId: string }) {
         )}
 
         <section
-          className={`flex flex-col items-center px-6 ${
+          className={`wl-panel flex flex-col items-center px-6 ${
             banner ? "pt-4" : focusMode ? "pt-7" : "pt-10"
           } pb-6 animate-wl-rise`}
         >
@@ -673,7 +618,11 @@ function RoomInner({ roomId }: { roomId: string }) {
               big={focusMode}
             />
           )}
-          <div className="mt-3 text-[13.5px] text-text2">
+          <div
+            className={`wl-status mt-3 text-[13.5px] text-text2 ${
+              everyoneHere && !deep ? "wl-fine" : ""
+            }`}
+          >
             {connectionLabel}
             {connected && roster.length > 1 && !banner && (
               <button
@@ -687,9 +636,13 @@ function RoomInner({ roomId }: { roomId: string }) {
             )}
           </div>
 
-          {connected && roster.length > 1 && <CallDetails read={diagnostics} />}
+          {connected && roster.length > 1 && (
+            <div className={`wl-calldetails contents ${everyoneHere ? "wl-fine" : ""}`}>
+              <CallDetails read={diagnostics} />
+            </div>
+          )}
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="wl-controls mt-4 flex flex-wrap items-center justify-center gap-2.5">
             <ControlPill
               onClick={toggleMute}
               disabled={deep}
@@ -701,8 +654,8 @@ function RoomInner({ roomId }: { roomId: string }) {
                     ? "Unmute"
                     : "Mute"
               }
+              icon={<MicIcon off={effectiveMuted} />}
             >
-              <MicIcon off={effectiveMuted} />
               {deep ? "Mic off" : muted ? "Unmute" : "Mic"}
             </ControlPill>
 
@@ -710,8 +663,8 @@ function RoomInner({ roomId }: { roomId: string }) {
               onClick={toggleCam}
               pressed={camOff}
               label={camOff ? "Turn camera on" : "Turn camera off"}
+              icon={<CamIcon off={camOff} />}
             >
-              <CamIcon off={camOff} />
               {camOff ? "Camera off" : "Camera"}
             </ControlPill>
 
@@ -719,21 +672,23 @@ function RoomInner({ roomId }: { roomId: string }) {
               onClick={toggleDeep}
               pressed={deep}
               label={deep ? "Exit Deep Focus" : "Enter Deep Focus"}
+              icon={
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 18v-6a9 9 0 0118 0v6" />
+                  <path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3z" />
+                </svg>
+              }
             >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 18v-6a9 9 0 0118 0v6" />
-                <path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3z" />
-              </svg>
               {deep ? "Exit Deep Focus" : "Deep Focus"}
             </ControlPill>
 
@@ -741,25 +696,46 @@ function RoomInner({ roomId }: { roomId: string }) {
               onClick={toggleFocus}
               pressed={focusMode}
               label={focusMode ? "Exit focus mode" : "Enter focus mode"}
+              className="wl-deskonly"
+              icon={
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {focusMode ? (
+                    <path d="M9 9H4m0 0V4m0 5l6-6m5 5h5m0 0V4m0 5l-6-6M9 15H4m0 0v5m0-5l6 6m5-6h5m0 0v5m0-5l-6 6" />
+                  ) : (
+                    <path d="M3 8V5a2 2 0 012-2h3M16 3h3a2 2 0 012 2v3M21 16v3a2 2 0 01-2 2h-3M8 21H5a2 2 0 01-2-2v-3" />
+                  )}
+                </svg>
+              }
             >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                {focusMode ? (
-                  <path d="M9 9H4m0 0V4m0 5l6-6m5 5h5m0 0V4m0 5l-6-6M9 15H4m0 0v5m0-5l6 6m5-6h5m0 0v5m0-5l-6 6" />
-                ) : (
-                  <path d="M3 8V5a2 2 0 012-2h3M16 3h3a2 2 0 012 2v3M21 16v3a2 2 0 01-2 2h-3M8 21H5a2 2 0 01-2-2v-3" />
-                )}
-              </svg>
               {focusMode ? "Exit focus" : "Focus mode"}
+            </ControlPill>
+
+            <ControlPill
+              onClick={() => setMobOpen(true)}
+              label={`People, ${roster.length || 1}`}
+              className="wl-phoneonly"
+              icon={<PeopleIcon />}
+            >
+              People · {roster.length || 1}
+            </ControlPill>
+
+            <ControlPill
+              onClick={leave}
+              label="Leave the room"
+              className="wl-phoneonly wl-hangup"
+              icon={<HangUpIcon />}
+            >
+              Leave
             </ControlPill>
           </div>
 
@@ -768,13 +744,10 @@ function RoomInner({ roomId }: { roomId: string }) {
               ? `Connected, ${roster.length} participant${roster.length > 1 ? "s" : ""}`
               : "Connecting"}
           </div>
-          {/* Screen-reader feedback for the icon-only copy button. */}
-          <span className="sr-only" role="status" aria-live="polite">
-            {copied ? "Invite link copied" : ""}
-          </span>
         </section>
 
         <div
+          ref={tilesRef}
           className={`wl-grid ${focusMode ? "wl-focus" : ""} mx-auto px-6 pb-8`}
         >
           <VideoTile
@@ -809,6 +782,7 @@ function RoomInner({ roomId }: { roomId: string }) {
               />
             );
           })}
+          {alone && <InviteTile roomId={roomId} onOpen={() => setInviting(true)} />}
         </div>
         </div>
         <BlockerBanner
@@ -819,6 +793,7 @@ function RoomInner({ roomId }: { roomId: string }) {
         />
         </div>
       </main>
+      {inviting && <InviteDialog roomId={roomId} onClose={() => setInviting(false)} />}
     </div>
   );
 }
@@ -879,6 +854,23 @@ function CamIcon({ off }: { off: boolean }) {
           <path d="M22 9l-7 3 7 3z" fill="currentColor" stroke="none" />
         </>
       )}
+    </svg>
+  );
+}
+
+function PeopleIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M2.5 20a6.5 6.5 0 0113 0M16 4.8a3.5 3.5 0 010 6.4M18 14.2a6.5 6.5 0 013.5 5.8" />
+    </svg>
+  );
+}
+
+function HangUpIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" />
     </svg>
   );
 }

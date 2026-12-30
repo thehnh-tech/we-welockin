@@ -98,11 +98,12 @@ export default function RootLayout({
     >
       <head>
         {/* Apply theme / accent / reduced-motion before first paint
-            (anti-flash: CSS variables key off these attributes). */}
+            (anti-flash: CSS variables key off these attributes). Inside the
+            WeLockIn app, which draws the top bar, say so for the CSS. */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              'try{var p=JSON.parse(localStorage.getItem("wlis_prefs_v1")||"{}"),e=document.documentElement;e.dataset.wlTheme=["papier","gris","encre"].indexOf(p.theme)>=0?p.theme:"papier";e.dataset.wlAccent=["red","terracotta","vert","bleu","violet","sarcelle","ambre"].indexOf(p.accent)>=0?p.accent:"red";if(p.reducedMotion===true)e.classList.add("wl-reduce")}catch(e){}',
+              'try{var p=JSON.parse(localStorage.getItem("wlis_prefs_v1")||"{}"),e=document.documentElement;e.dataset.wlTheme=["papier","gris","encre"].indexOf(p.theme)>=0?p.theme:"papier";e.dataset.wlAccent=["red","terracotta","vert","bleu","violet","sarcelle","ambre"].indexOf(p.accent)>=0?p.accent:"red";if(p.reducedMotion===true)e.classList.add("wl-reduce")}catch(e){}if(window.__welockinHeader)document.documentElement.dataset.wlApp=""',
           }}
         />
         <script

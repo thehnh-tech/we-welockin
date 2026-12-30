@@ -345,7 +345,7 @@ html.wl-reduce *::after {
 .wl-backdrop {
   display: none;
 }
-@media (max-width: 880px) {
+@media (max-width: 880px), (max-height: 520px) {
   .wl-sidebar {
     position: fixed;
     top: 0;
@@ -353,6 +353,8 @@ html.wl-reduce *::after {
     width: 252px;
     min-width: 252px;
     height: 100vh;
+    height: 100dvh;
+    margin-left: 0;
     transform: translateX(-100%);
     transition:
       transform 0.3s cubic-bezier(0.2, 0.8, 0.3, 1),
@@ -436,4 +438,329 @@ html.wl-reduce *::after {
   .wl-grid.wl-focus {
     grid-template-columns: repeat(2, minmax(140px, 1fr));
   }
+}
+
+/* A field smaller than 16px makes iPhone zoom the whole page when it is
+   tapped, and the page stays zoomed. */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   The room on a phone, upright or sideways: everybody visible at once, the
+   call keys under the thumb, nothing to scroll. Same condition in
+   lib/phone.ts. The size of a tile comes from useTileFit.
+--------------------------------------------------------------------------- */
+.wl-phoneonly,
+.wl-timerline {
+  display: none;
+}
+.wl-ctlicon {
+  display: contents;
+}
+
+@media (max-width: 880px), (max-height: 520px) {
+  .wl-deskonly,
+  .wl-timerbig,
+  .wl-fine,
+  .wl-openbtn,
+  .wl-openbtn.wl-show {
+    display: none;
+  }
+  .wl-room {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .wl-roommain {
+    height: 100%;
+  }
+  .wl-roomhead {
+    padding: 8px 12px;
+  }
+  .wl-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    overflow: hidden;
+  }
+  .wl-panel {
+    display: contents;
+  }
+  .wl-warning {
+    order: 0;
+    margin: 0;
+    max-width: none;
+    padding: 8px 12px;
+  }
+  .wl-timerline {
+    order: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 2px;
+  }
+  .wl-timerbar {
+    flex: 1;
+  }
+  .wl-status {
+    order: 2;
+    margin: 0;
+    text-align: center;
+  }
+  .wl-calldetails:not(.wl-fine) {
+    order: 2;
+    display: block;
+    max-height: 40%;
+    overflow-y: auto;
+  }
+
+  .wl-grid,
+  .wl-grid.wl-focus {
+    order: 3;
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    align-content: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  .wl-grid .wl-tile {
+    width: var(--wl-tile-w, 50%);
+    height: var(--wl-tile-h, auto);
+    aspect-ratio: auto !important;
+  }
+
+  .wl-controls {
+    order: 4;
+    flex-wrap: nowrap;
+    justify-content: space-evenly;
+    gap: 4px;
+    margin: 0;
+  }
+  .wl-phoneonly {
+    display: flex;
+  }
+  .wl-ctl,
+  .wl-ctl:hover:not(:disabled) {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    max-width: 76px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    transform: none;
+    color: var(--wl-text2);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .wl-ctl.wl-deskonly {
+    display: none;
+  }
+  .wl-ctlicon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 50px;
+    height: 50px;
+    border: 1px solid var(--wl-strong);
+    border-radius: 999px;
+    background: var(--wl-surface);
+    color: var(--wl-ink);
+    transition: transform 0.15s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .wl-ctlicon svg {
+    width: 21px;
+    height: 21px;
+  }
+  .wl-ctl:active:not(:disabled) .wl-ctlicon {
+    transform: scale(0.94);
+  }
+  .wl-ctl[aria-pressed="true"] .wl-ctlicon {
+    border-color: transparent;
+    background: var(--wl-ink);
+    color: var(--wl-surface);
+  }
+  .wl-ctl:disabled .wl-ctlicon {
+    opacity: 0.5;
+  }
+  .wl-hangup .wl-ctlicon {
+    border-color: transparent;
+    background: var(--wl-danger);
+    color: #fffefb;
+  }
+
+  /* The offer keeps to a corner of the call, above the keys. */
+  .wl-roompill {
+    right: 12px;
+    bottom: 96px;
+    height: 48px;
+    padding: 0 4px;
+  }
+  .wl-roompill > span {
+    display: none;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .wl-roomhead {
+    padding: 4px 12px;
+  }
+  .wl-stage {
+    display: grid;
+    grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) 84px;
+    gap: 6px 10px;
+    padding: 8px 10px;
+  }
+  .wl-grid,
+  .wl-grid.wl-focus {
+    grid-area: 1 / 1 / 4 / 2;
+    height: 100%;
+  }
+  .wl-timerline {
+    grid-area: 1 / 2;
+    flex-direction: column;
+    gap: 5px;
+    padding: 0;
+  }
+  .wl-timerbar {
+    flex: none;
+    width: 100%;
+  }
+  .wl-status {
+    grid-area: 2 / 2;
+    font-size: 11px;
+    line-height: 1.25;
+  }
+  .wl-calldetails:not(.wl-fine) {
+    display: none;
+  }
+  .wl-warning {
+    grid-area: 1 / 1 / 4 / 2;
+    align-self: start;
+    justify-self: center;
+    z-index: 20;
+  }
+  .wl-controls {
+    grid-area: 3 / 2;
+    flex-direction: column;
+    justify-content: space-evenly;
+    gap: 0;
+    min-height: 0;
+  }
+  .wl-ctl,
+  .wl-ctl:hover:not(:disabled) {
+    flex: 0 1 auto;
+    gap: 2px;
+    max-width: none;
+    font-size: 10.5px;
+    line-height: 1.1;
+  }
+  .wl-ctlicon {
+    width: 40px;
+    height: 38px;
+  }
+  .wl-ctlicon svg {
+    width: 18px;
+    height: 18px;
+  }
+  .wl-roompill {
+    display: none;
+  }
+}
+
+/* Too short for the names under the keys. In a browser the top bar takes its
+   share of the height as well. */
+@media (max-height: 320px) and (orientation: landscape) {
+  .wl-ctltext {
+    display: none;
+  }
+}
+@media (max-height: 400px) and (orientation: landscape) {
+  html:not([data-wl-app]) .wl-ctltext {
+    display: none;
+  }
+}
+
+/* The invitation: code, QR code, link. Sideways, the QR code moves aside. */
+.wl-invite {
+  width: min(360px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  margin: auto;
+  overflow-y: auto;
+}
+.wl-invite::backdrop {
+  background: rgba(10, 8, 6, 0.5);
+}
+.wl-invitebody {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  padding: 24px 24px 12px;
+}
+.wl-inviteqr {
+  width: 188px;
+  height: 188px;
+  border-radius: 14px;
+}
+.wl-inviteactions {
+  width: 100%;
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .wl-invite {
+    width: min(580px, calc(100vw - 32px));
+  }
+  .wl-invitebody {
+    grid-template: auto auto / 188px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 24px;
+    padding: 18px 22px 10px;
+  }
+  .wl-inviteqr {
+    grid-area: 1 / 1 / 3 / 2;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Inside the WeLockIn app (data-wl-app, set in app/layout.tsx). The app draws
+   the top bar, with the code of the room, and does not advertise itself.
+--------------------------------------------------------------------------- */
+.wl-apponly {
+  display: none;
+}
+[data-wl-app] .wl-apponly {
+  display: block;
+}
+/* The app's own background starts right above: no dark band under it. */
+[data-wl-app] .wl-homeband {
+  --wl-band: var(--wl-canvas);
+  --wl-band-text: var(--wl-ink);
+  --wl-band-text2: var(--wl-text2);
+  --wl-band-line: var(--wl-strong);
+  --wl-band-chip: var(--wl-surface);
+}
+[data-wl-app] .wl-hero {
+  margin-top: 4px;
+}
+[data-wl-app] .wl-roomhead,
+[data-wl-app] .wl-promorail,
+[data-wl-app] .wl-roompill,
+[data-wl-app] .wl-apphide {
+  display: none;
 }

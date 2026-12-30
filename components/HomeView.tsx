@@ -237,9 +237,12 @@ export default function HomeView() {
     <div className="min-h-screen pb-16">
       {/* ---- Ink band: header + hero + stats — a different world than the
              paper canvas below. ---- */}
-      <div className="bg-band text-bandtext">
-        <header className="mx-auto flex max-w-[1020px] items-center justify-between px-7 py-4">
-          <div className="flex items-center gap-2">
+      <div className="wl-homeband bg-band text-bandtext">
+        <header className="mx-auto flex max-w-[1020px] items-center justify-between px-7 py-4 max-[560px]:px-4 max-[560px]:py-3">
+          <span className="wl-apponly min-w-0 truncate text-[19px] font-bold tracking-[-0.02em]">
+            Hey {pseudo}
+          </span>
+          <div className="wl-apphide flex items-center gap-2">
             <Padlock size={22} />
             <span className="text-[15px] font-bold tracking-tight">
               welock<span className="text-accent">.in</span>
@@ -247,7 +250,7 @@ export default function HomeView() {
           </div>
           <div className="flex items-center gap-2.5">
             <div
-              className="flex items-center gap-[7px] rounded-full border border-bandline bg-bandchip px-3 py-[7px] text-bandtext2"
+              className="wl-apphide flex items-center gap-[7px] rounded-full border border-bandline bg-bandchip px-3 py-[7px] text-bandtext2"
               title="Consecutive days of focus"
             >
               <svg
@@ -273,16 +276,18 @@ export default function HomeView() {
               onPseudoChange={setPseudoState}
               tone="band"
             />
-            <Avatar
-              username={pseudo}
-              tintKey={prefs.tint}
-              size={34}
-              rounded="11px"
-            />
+            <span className="wl-apphide">
+              <Avatar
+                username={pseudo}
+                tintKey={prefs.tint}
+                size={34}
+                rounded="11px"
+              />
+            </span>
           </div>
         </header>
 
-        <div className="mx-auto max-w-[1020px] px-7 pb-10 pt-7 animate-wl-rise">
+        <div className="wl-apphide mx-auto max-w-[1020px] px-7 pb-10 pt-7 animate-wl-rise max-[560px]:px-4 max-[560px]:pt-3">
           <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[.08em] text-bandtext2">
             {greeting}
           </div>
@@ -348,12 +353,12 @@ export default function HomeView() {
       </div>
 
       {/* ---- Paper canvas ---- */}
-      <main className="mx-auto max-w-[1020px] px-7">
+      <main className="mx-auto max-w-[1020px] px-7 max-[560px]:px-4">
         <div
           className="wl-hero -mt-6 mb-9 grid grid-cols-[1.4fr_1fr] gap-4 max-[720px]:grid-cols-1 animate-wl-rise"
           style={{ animationDelay: ".05s" }}
         >
-          <div className="rounded-[16px] border border-hairline bg-surface p-6 shadow-md">
+          <div className="rounded-[16px] border border-hairline bg-surface p-6 shadow-md max-[560px]:p-4">
             <form onSubmit={createRoom}>
               <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[.06em] text-text3">
                 New room
@@ -563,7 +568,7 @@ export default function HomeView() {
                   disabled={
                     publishing || (visibility === "public" && !verify.verified)
                   }
-                  className="wl-lift mt-1 inline-flex w-fit items-center gap-2 rounded-full bg-accentink px-5 py-[11px] text-sm font-bold shadow-sm disabled:bg-track disabled:text-faint disabled:shadow-none"
+                  className="wl-lift mt-1 inline-flex w-fit items-center justify-center gap-2 max-[560px]:w-full max-[560px]:py-3.5 max-[560px]:text-[15px] rounded-full bg-accentink px-5 py-[11px] text-sm font-bold shadow-sm disabled:bg-track disabled:text-faint disabled:shadow-none"
                   style={
                     publishing || (visibility === "public" && !verify.verified)
                       ? undefined
@@ -579,7 +584,7 @@ export default function HomeView() {
             </form>
           </div>
 
-          <div className="rounded-[16px] border border-hairline bg-card p-6 shadow-sm">
+          <div className="rounded-[16px] border border-hairline bg-card p-6 shadow-sm max-[560px]:p-4">
             <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[.06em] text-text3">
               Join
             </div>
